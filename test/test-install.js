@@ -102,6 +102,9 @@ writeFile('.codex/config.toml', [
   '[hooks.state."/home/u/.codex/config.toml:session_start:0:0"]',
   'trusted_hash = "abc"',
   '',
+  '[hooks.state."plugin@market:hooks/hooks.json:session_start:0:0"]',
+  'trusted_hash = "def"',
+  '',
   '[projects."/home/u/proj"]',
   'trust_level = "trusted"',
   ''
@@ -128,7 +131,8 @@ check('Claude hooks removed, user hook kept',
 const codex = fs.readFileSync(file('.codex/config.toml'), 'utf8');
 check('Codex MCP tables removed', !codex.includes('[mcp_servers.caipira'), codex);
 check('Codex Caipira hooks removed', !codex.includes('universal-hook.js') && !codex.includes('[[hooks.SessionStart]]'), codex);
-check('Codex trust state for removed hooks dropped', !codex.includes(':session_start:'), codex);
+check('Codex trust state for removed hooks dropped', !codex.includes('config.toml:session_start:'), codex);
+check('Codex trust state of plugin hooks kept', codex.includes('plugin@market:hooks/hooks.json:session_start:0:0'), codex);
 check('Codex user hook kept with its table', codex.includes('[[hooks.Stop]]') && codex.includes("command = 'echo user-stop-hook'"), codex);
 check('rest of Codex config untouched',
   codex.startsWith('model = "gpt-5"\n') && codex.includes('[mcp_servers.other]') && codex.includes('[projects."/home/u/proj"]\ntrust_level = "trusted"'),
@@ -523,8 +527,11 @@ check('Codex TOML quotes deployment paths containing apostrophes',
   forcedCodex.includes(`args = [${JSON.stringify(path.join(forced.live, 'mcp.js'))}]`), forcedCodex);
 r = forced.run('doctor');
 check('doctor verifies all forced clients', r.code === 0 && !r.out.includes('[FAIL]'), r.out);
+fs.appendFileSync(path.join(forced.home, '.codex/config.toml'), '\n[mcp_servers.caipira.tools.search]\napproval_mode = "approve"\n');
 r = forced.run('install', '--clients', 'all');
 check('detected clients require no repeated risk agreement', r.code === 0 && !r.out.includes('operational responsibility'), r.out);
+check('reinstall keeps the tool approvals of the Codex MCP server',
+  (fs.readFileSync(path.join(forced.home, '.codex/config.toml'), 'utf8').match(/\[mcp_servers\.caipira\.tools\.search\]\napproval_mode = "approve"/g) || []).length === 1);
 check('reinstall leaves one Caipira handler per Codex event', (fs.readFileSync(path.join(forced.home, '.codex/config.toml'), 'utf8').match(/universal-hook\.js/g) || []).length === 10);
 
 const onlyCodex = installFixture(['.claude', '.codex', '.gemini']);

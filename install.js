@@ -756,6 +756,10 @@ function registerCodex(options) {
     appended += `\n[mcp_servers.caipira]\ncommand = ${JSON.stringify(runtime.node)}\nargs = [${JSON.stringify(runtime.mcp)}]\n`
       + `env = { CAIPIRA_MODEL_PATH = ${JSON.stringify(runtime.models)} }\n`;
   }
+  // The user's per-tool settings (approval_mode) outlive a reinstall.
+  for (const block of tomlBlocks(original)) {
+    if (block.header?.startsWith('[mcp_servers.caipira.')) appended += `\n${block.lines.join('\n').trimEnd()}\n`;
+  }
   for (const [toml, , lifecycle] of CODEX_HOOKS) {
     appended += `\n[[hooks.${toml}]]\n[[hooks.${toml}.hooks]]\ntype = "command"\n`
       + `command = ${JSON.stringify(codexCommand(lifecycle))}\n`
@@ -853,9 +857,10 @@ function stripCodexConfig(text) {
 
   // Codex keys trust by hook position, so an event that lost a handler has to
   // be re-trusted either way; stale entries would only read as tampering.
+  // Plugins keep their hooks in files of their own, so their trust stays.
   blocks.forEach((block, i) => {
     if (!block.header || !block.header.startsWith('[hooks.state.')) return;
-    const stale = CODEX_HOOKS.some(([toml, snake]) => strippedEvents.has(toml) && block.header.includes(`:${snake}:`));
+    const stale = CODEX_HOOKS.some(([toml, snake]) => strippedEvents.has(toml) && block.header.includes(`config.toml:${snake}:`));
     if (stale) keep[i] = false;
   });
 
