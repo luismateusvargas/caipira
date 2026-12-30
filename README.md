@@ -94,11 +94,11 @@ The installer keeps the deployed runtime and user data under `~/.caipira`:
 ├── package.json                # Deployed runtime dependency manifest
 ├── package-lock.json           # Locked runtime dependencies
 ├── errors.js                   # Structured, redacted error journal; rotates at 2 MB with one backup
-├── mcp.js                      # Stdio MCP server (11 tools)
+├── mcp.js                      # Stdio MCP server (12 tools)
 ├── ast.js                      # Bridge to caipira-ast + in-process SQLite symbol queries
 ├── explore-server.js           # Local HTTP API & static bundle server for `caipira explore`
 ├── workspace.js                # Workspace root resolution & master.db registry
-├── migrate.js                  # Transactional schema migrations (master v1 + workspace v1..v6)
+├── migrate.js                  # Transactional schema migrations (master v1 + workspace v1..v7)
 ├── store.js                    # Observation storage, redaction, FTS5 + hybrid embedding search
 ├── facts.js                    # Verbatim facts, file + symbol evidence verification, RRF recall
 ├── inject.js                   # Coverage + trust prompt-injection gate & session-start recall
@@ -179,6 +179,7 @@ Run via `~/.caipira/caipira.sh <command>` on Linux/macOS or `caipira.cmd <comman
 | `explore [flags]` | Incrementally index the target workspace and launch the local graph & symbol inspector UI (`--port 4777`, `--host 127.0.0.1`, `--workspace <path>`, `--no-open`). |
 | `doctor` | Verify deployed Node 22.23.4 and native SQLite, ONNX model, `caipira-ast` binary, `explore-ui/dist` bundle, `master.db`, all workspace databases, selected client configs, and active mode; warn about dangling registry rows and non-empty error logs. |
 | `status` | Display current compression mode, retained error count, and aggregated counts of workspaces, observations, embeddings, facts, and recent sessions. |
+| `retro` | Print the open lessons of the current workspace, grouped by the skill, script or command each should improve. |
 | `logs [--limit N] [--clear]` | Show the newest 20 errors (or N) with sanitized one-line reproduction commands; `--clear` removes the journal and backup. Works even when native SQLite cannot load. |
 | `mode <lite\|full\|ultra>` | Set the active prose compression intensity for newly recorded observations. |
 | `prune` | Dry-run report of dangling workspace registry rows (whose project root is no longer found) and unclaimed `.db` files. `doctor` shows these as a warning. |
@@ -197,12 +198,13 @@ Run via `~/.caipira/caipira.sh <command>` on Linux/macOS or `caipira.cmd <comman
 
 ### MCP Tools
 
-Once registered, Caipira exposes **11 tools** to your coding agent over MCP:
+Once registered, Caipira exposes **12 tools** to your coding agent over MCP:
 
 #### Knowledge Layer (Facts)
-- **`record_fact`**: Record a durable workspace fact (`kind`: `'decision' | 'constraint' | 'preference' | 'status' | 'gotcha'`, `title`, `body`, optional `summary`, `evidence` array of file paths, `evidence_symbols` array of symbol selectors like `"src/store.ts::UserStore.addUser"`, `evidence_ranges` array of `{ path, start_line, end_line }`, `scope`, `confidence` `0..1`, `ttl_days`, `supersedes`).
+- **`record_fact`**: Record a durable workspace fact (`kind`: `'decision' | 'constraint' | 'preference' | 'status' | 'gotcha'`, `title`, `body`, optional `summary`, `evidence` array of file paths, `evidence_symbols` array of symbol selectors like `"src/store.ts::UserStore.addUser"`, `evidence_ranges` array of `{ path, start_line, end_line }`, `scope`, `confidence` `0..1`, `ttl_days`, `supersedes`, `improves`).
 - **`search_facts`**: Search durable facts ranked by trust (`relevance × freshness`). Supports `include_stale` (default `true`) and `scope` (`'workspace'` default, or `'all'` to fuse results across every registered workspace via Reciprocal Rank Fusion). Each result keeps `state`, `trust`, and `stale_files` and adds the evidence check's `evidence_status`, whose `unchecked` count is symbol evidence the parser could not re-read just now: such a fact is unverified, not current, and no drift is assumed for it.
-- **`update_fact`**: Revise a fact in place (`kind`, `title`, `body`, `summary`, `scope`, `evidence`, `evidence_symbols`, `evidence_ranges`, `confidence`, `ttl_days`) or transition its `state` (`'active' | 'needs_review' | 'superseded' | 'revoked' | 'proposed'`). Setting `state: 'active'` re-baselines local file and symbol evidence fingerprints and renews TTL verification.
+- **`update_fact`**: Revise a fact in place (`kind`, `title`, `body`, `summary`, `scope`, `evidence`, `evidence_symbols`, `evidence_ranges`, `confidence`, `ttl_days`, `improves`, `improved`) or transition its `state` (`'active' | 'needs_review' | 'superseded' | 'revoked' | 'proposed'`). Setting `state: 'active'` re-baselines local file and symbol evidence fingerprints and renews TTL verification.
+- **`retro`**: List the lessons whose `improves` target (a skill, script or command, set with `record_fact`) has not been changed yet, grouped by target and with their linked files and symbols. After editing the target, close the lesson with `update_fact` and `improved: true`.
 - **`check_drift`**: Re-verify active facts against their on-disk evidence files and AST symbol signatures (`stat` + `sha256` + `signature_hash` + `ttl_days`) and return only the drifted facts alongside `files_to_reread`.
 - **`list_workspaces`**: List all registered workspaces in `master.db` with their root paths, database files, and last-seen timestamps.
 

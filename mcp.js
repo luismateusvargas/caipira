@@ -349,7 +349,7 @@ async function handle(msg) {
             version
           }
         },
-        instructions: 'Caipira provides local cross-session memory search, observations and session timelines; durable facts (record_fact, search_facts, update_fact); drift detection (check_drift); and AST symbol tools (workspace_symbols, inspect_symbol).'
+        instructions: 'Caipira provides local cross-session memory search, observations and session timelines; durable facts (record_fact, search_facts, update_fact); drift detection (check_drift); lessons that should improve a skill or script (retro); and AST symbol tools (workspace_symbols, inspect_symbol).'
       });
       break;
 
@@ -438,6 +438,7 @@ async function handle(msg) {
                 confidence: { type: 'number', description: '0..1, default 1.0' },
                 ttl_days: { type: 'number', description: 'Re-verify after this many days. Defaults to 14 for status, none otherwise.' },
                 supersedes: { type: 'number', description: 'Fact id this replaces. The old fact is kept and marked superseded.' },
+                improves: { type: 'string', description: 'Absolute path of the skill, instruction file or script this lesson should change, or the MCP tool or command it is about. retro lists the lesson until update_fact sets improved.' },
                 session_id: { type: 'string' },
                 cwd: { type: 'string', description: 'Workspace path (defaults to the server working directory)' }
               },
@@ -476,10 +477,17 @@ async function handle(msg) {
                 evidence: { type: 'array', items: { type: 'string' }, description: 'Replaces this machine\'s evidence files; each is re-fingerprinted' },
                 state: { type: 'string', enum: ['active', 'needs_review', 'superseded', 'revoked', 'proposed'] },
                 confidence: { type: 'number' }, ttl_days: { type: 'number' },
+                improves: { type: 'string', description: 'Skill, instruction file, script or command this lesson should change; opens the lesson again' },
+                improved: { type: 'boolean', description: 'true once the lesson has been worked into what it improves' },
                 cwd: { type: 'string' }
               },
               required: ['id']
             }
+          },
+          {
+            name: 'retro',
+            description: 'List the open lessons of this workspace, grouped by the skill, script or command each should improve, with their linked files and symbols. For each one, edit the target so the mistake cannot repeat, then call update_fact with improved=true; revoke a lesson that proves wrong.',
+            inputSchema: { type: 'object', properties: { cwd: { type: 'string' } } }
           },
           {
             name: 'check_drift',
@@ -679,6 +687,11 @@ async function handleToolCall(id, params) {
         result = { content: [{ type: 'text', text: JSON.stringify({
           id: updated.id, state: updated.state, updated_at: updated.updated_at
         }) }] };
+        break;
+      }
+      case 'retro': {
+        const { workspace, facts } = factsFor(args.cwd);
+        result = { content: [{ type: 'text', text: JSON.stringify({ workspace: workspace.root, open: facts.openLessons() }) }] };
         break;
       }
       case 'check_drift': {

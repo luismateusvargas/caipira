@@ -5,7 +5,7 @@
 //   Windows: .\node22\node-v22.23.4-win-x64\node.exe install.js  (caipira.cmd)
 //   Linux:   ./node22/node-v22.23.4-linux-x64/bin/node install.js  (caipira.sh)
 //
-// Commands: install | uninstall | status | doctor | logs [--limit N] [--clear] | prune [--apply] | mode <lite|full|ultra>
+// Commands: install | uninstall | status | retro | doctor | logs [--limit N] [--clear] | prune [--apply] | mode <lite|full|ultra>
 //           explore [--port 4777] [--host 127.0.0.1] [--workspace <path>] [--no-open]
 
 const fs = require('fs');
@@ -1197,6 +1197,24 @@ function status() {
   log('');
 }
 
+/** Prints the open lessons of the workspace around the current directory. @returns {void} */
+function retro() {
+  const { ensureWorkspace, openWorkspaceDb } = require('./workspace');
+  const { FactStore } = require('./facts');
+  const db = openWorkspaceDb(ensureWorkspace(process.cwd()).dbFile);
+  try {
+    const open = new FactStore(db).openLessons();
+    if (!open.length) log('No open lessons.');
+    for (const { improves, lessons } of open) {
+      log(`\n${improves}`);
+      for (const lesson of lessons) {
+        log(`  #${lesson.id} ${lesson.title}\n    ${lesson.body.replace(/\n/g, '\n    ')}`);
+        for (const link of [...lesson.files, ...lesson.symbols]) log(`    - ${link}`);
+      }
+    }
+  } finally { db.close(); }
+}
+
 /** Prints the retained error journal, or clears both journal generations.
  * @returns {void}
  * @throws {Error} For invalid flags or an unreadable journal.
@@ -1288,6 +1306,7 @@ const commands = {
   doctor,
   prune,
   status,
+  retro,
   logs,
   mode: () => setMode(process.argv[3] || currentMode()),
   // caipira.sh starts explore-server.js directly; this serves caipira.cmd.
@@ -1302,7 +1321,7 @@ if (NODE_ARCHIVE_ERROR) {
   process.stderr.write(`[FAIL] ${NODE_ARCHIVE_ERROR.message}\n`);
   process.exitCode = 1;
 } else if (!commands[command]) {
-  log(`Usage: caipira <install [--clients <list>] [--accept-risk]|uninstall|doctor|prune [--apply]|status|logs [--limit N] [--clear]|mode <lite|full|ultra>|explore [--port 4777] [--host 127.0.0.1] [--workspace <path>] [--no-open]>`);
+  log(`Usage: caipira <install [--clients <list>] [--accept-risk]|uninstall|doctor|prune [--apply]|status|retro|logs [--limit N] [--clear]|mode <lite|full|ultra>|explore [--port 4777] [--host 127.0.0.1] [--workspace <path>] [--no-open]>`);
   process.exitCode = 1;
 } else {
   Promise.resolve().then(() => commands[command]()).catch(error => {

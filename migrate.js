@@ -350,6 +350,15 @@ const WORKSPACE_MIGRATIONS = [
       db.exec('ALTER TABLE fact_evidence ADD COLUMN start_line INTEGER');
       db.exec('ALTER TABLE fact_evidence ADD COLUMN end_line INTEGER');
     }
+  },
+  // improves names the skill, script or command a lesson should change, and
+  // improved_at when that was done; until then the lesson is open (see retro).
+  {
+    version: 7,
+    up(db) {
+      db.exec('ALTER TABLE facts ADD COLUMN improves TEXT');
+      db.exec('ALTER TABLE facts ADD COLUMN improved_at INTEGER');
+    }
   }
 ];
 

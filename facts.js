@@ -50,8 +50,8 @@ const PARSER_DOWN_CODES = new Set(['binary_missing', 'timeout', 'bad_output', 'f
  * ranking and the limit drop any candidate; a returned hit's
  * `evidence_status` is the same object. An error it throws ends the search.
  */
-/** @typedef {{kind: string, title: string, body: string, summary?: string, scope?: string, evidence?: string[], evidence_ranges?: {path: string, start_line: number, end_line: number}[], evidenceSymbols?: {path: string, qualifiedName: string, signatureHash: string}[], confidence?: number, ttl_days?: number, session_id?: string, supersedes?: number, state?: string}} FactInput */
-/** @typedef {Partial<FactInput>} FactChanges */
+/** @typedef {{kind: string, title: string, body: string, summary?: string, scope?: string, evidence?: string[], evidence_ranges?: {path: string, start_line: number, end_line: number}[], evidenceSymbols?: {path: string, qualifiedName: string, signatureHash: string}[], confidence?: number, ttl_days?: number, session_id?: string, supersedes?: number, state?: string, improves?: string}} FactInput */
+/** @typedef {Partial<FactInput> & {improved?: boolean}} FactChanges */
 
 /** @param {unknown} value @returns {boolean} */
 function validConfidence(value) {
@@ -197,10 +197,11 @@ class FactStore {
   // ── writes ──
 
   /** @param {FactInput} input @returns {number} New fact ID. */
-  record({ kind, title, body, summary, scope, evidence, evidence_ranges = [], evidenceSymbols = [], confidence, ttl_days, session_id, supersedes, state }) {
+  record({ kind, title, body, summary, scope, evidence, evidence_ranges = [], evidenceSymbols = [], confidence, ttl_days, session_id, supersedes, state, improves }) {
     if (!VALID_KINDS.includes(kind)) throw new Error(`kind must be one of: ${VALID_KINDS.join(', ')}`);
     if (!nonEmptyText(title) || !nonEmptyText(body)) throw new Error('title and body are required');
     if (state !== undefined && !VALID_STATES.includes(state)) throw new Error(`invalid state: ${state}`);
+    if (improves !== undefined && !nonEmptyText(improves)) throw new Error('improves must be non-empty text');
     if (confidence !== undefined && !validConfidence(confidence)) throw new Error('confidence must be a number from 0 to 1');
     if (supersedes !== undefined && supersedes !== null &&
         (!Number.isSafeInteger(supersedes) || !this.db.prepare('SELECT id FROM facts WHERE id = ?').get(supersedes))) {
@@ -228,13 +229,13 @@ class FactStore {
         INSERT INTO facts
           (kind, scope, title, body, summary, state, supersedes, confidence, ttl_days,
            created_at, updated_at, last_checked_at, last_verified_at,
-           created_by, updated_by, machine, source_session_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           created_by, updated_by, machine, source_session_id, improves)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         kind, scope || null, title, body, summary || title,
         state || 'active', supersedes || null, confidence ?? 1.0, ttl,
         now, now, now, now,
-        this.agent, this.agent, this.machine, session_id || null
+        this.agent, this.agent, this.machine, session_id || null, improves || null
       );
       const factId = Number(info.lastInsertRowid);
 
@@ -308,14 +309,22 @@ class FactStore {
       throw new Error('evidence must be an array of file paths');
     }
 
-    const allowed = ['kind', 'scope', 'title', 'body', 'summary', 'state', 'confidence', 'ttl_days'];
+    if (changes.improves !== undefined && !nonEmptyText(changes.improves)) throw new Error('improves must be non-empty text');
+    if (changes.improved !== undefined && typeof changes.improved !== 'boolean') throw new Error('improved must be true or false');
+    if (changes.improved && !changes.improves && !fact.improves) throw new Error('this fact names nothing to improve');
+
+    const allowed = ['kind', 'scope', 'title', 'body', 'summary', 'state', 'confidence', 'ttl_days', 'improves'];
     const sets = [], values = [];
     for (const key of allowed) {
       if (changes[key] !== undefined) { sets.push(`${key} = ?`); values.push(changes[key]); }
     }
-    if (sets.length === 0 && changes.evidence === undefined) return fact;
+    if (sets.length === 0 && changes.evidence === undefined && changes.improved === undefined) return fact;
 
     const now = Date.now();
+    // A new target opens the lesson again.
+    if (changes.improved !== undefined || changes.improves !== undefined) {
+      sets.push('improved_at = ?'); values.push(changes.improved ? now : null);
+    }
     sets.push('updated_at = ?', 'updated_by = ?');
     values.push(now, this.agent, id);
     const apply = this.db.transaction(() => {
@@ -367,6 +376,23 @@ class FactStore {
     fact.evidence = this.db.prepare('SELECT * FROM fact_evidence WHERE fact_id = ?').all(id);
     fact.symbol_evidence = this.db.prepare('SELECT * FROM fact_symbol_evidence WHERE fact_id = ?').all(id);
     return fact;
+  }
+
+  /** @returns {{improves: string, lessons: object[]}[]} Lessons not yet worked into what they improve, by target. */
+  openLessons() {
+    const rows = this.db.prepare(`SELECT id FROM facts WHERE improves IS NOT NULL AND improved_at IS NULL
+      AND state IN ('active', 'needs_review') ORDER BY improves, id`).all();
+    const targets = new Map();
+    for (const { id } of rows) {
+      const fact = this.get(id);
+      if (!targets.has(fact.improves)) targets.set(fact.improves, []);
+      targets.get(fact.improves).push({
+        id, kind: fact.kind, title: fact.title, body: fact.body, state: fact.state, created_at: fact.created_at,
+        files: [...new Set(fact.evidence.map(e => e.path))],
+        symbols: fact.symbol_evidence.map(e => `${e.path}::${e.qualified_name}`)
+      });
+    }
+    return [...targets].map(([improves, lessons]) => ({ improves, lessons }));
   }
 
   // Two-tier: stat gates the hash, hash gates the verdict.

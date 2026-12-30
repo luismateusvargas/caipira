@@ -20,7 +20,7 @@ const mig = migrate(db, WORKSPACE_MIGRATIONS);
 const store = new FactStore(db, { machine: 'testbox', agent: 'claude-code' });
 
 console.log('\n1. migration v2');
-check('applied v1 through v6 on a fresh db', mig.applied.join(',') === '1,2,3,4,5,6', JSON.stringify(mig.applied));
+check('applied v1 through v7 on a fresh db', mig.applied.join(',') === '1,2,3,4,5,6,7', JSON.stringify(mig.applied));
 check('re-running is a no-op', migrate(db, WORKSPACE_MIGRATIONS).applied.length === 0);
 
 console.log('\n2. recording a decision');
@@ -431,6 +431,26 @@ console.log('\n20. search reports every candidate it checks, before ranking and 
   } catch (error) { thrown = error; }
   check('an observer error propagates rather than yielding partial results', thrown && thrown.message === 'observer failed', thrown && thrown.message);
   odb.close();
+}
+
+console.log('\nlessons stay open until what they improve is changed');
+{
+  const throws = run => { try { run(); return false; } catch { return true; } };
+  const skill = '/skills/tester/SKILL.md';
+  const lesson = store.record({ kind: 'gotcha', title: 'Stale bounds', body: 'Sync first.', evidence: [evidenceFile], improves: skill });
+  const open = store.openLessons();
+  check('only the fact with a target is open, with its file', open.length === 1 && open[0].improves === skill
+    && open[0].lessons.length === 1 && open[0].lessons[0].id === lesson && open[0].lessons[0].files.length === 1, JSON.stringify(open));
+  store.update(lesson, { title: 'Stale collider bounds' });
+  check('another edit leaves it open', store.openLessons().length === 1);
+  store.update(lesson, { improved: true });
+  check('improved closes it and keeps the fact', store.openLessons().length === 0 && store.get(lesson).state === 'active');
+  store.update(lesson, { improves: '/skills/other/SKILL.md' });
+  check('a new target opens it again', store.openLessons()[0]?.improves === '/skills/other/SKILL.md');
+  store.update(lesson, { state: 'revoked' });
+  check('a revoked lesson is not open', store.openLessons().length === 0);
+  check('a fact without a target cannot be improved', throws(() => store.update(id, { improved: true })));
+  check('an empty target is refused', throws(() => store.record({ kind: 'gotcha', title: 'x', body: 'y', improves: ' ' })));
 }
 
 db.close();

@@ -112,7 +112,7 @@ const { call, tool } = server;
   console.log('\n1. tools are advertised');
   const list = await call('tools/list', {});
   const names = list.result.tools.map(t => t.name);
-  for (const n of ['search', 'record_fact', 'search_facts', 'update_fact', 'check_drift', 'list_workspaces', 'workspace_symbols', 'inspect_symbol']) {
+  for (const n of ['search', 'record_fact', 'search_facts', 'update_fact', 'retro', 'check_drift', 'list_workspaces', 'workspace_symbols', 'inspect_symbol']) {
     check('exposes ' + n, names.includes(n));
   }
   const updateSchema = list.result.tools.find(t => t.name === 'update_fact').inputSchema.properties;
@@ -269,6 +269,12 @@ const { call, tool } = server;
   check('state changed', upd.state === 'revoked', JSON.stringify(upd));
   const afterRevoke = await tool('search_facts', { query: 'development server port' });
   check('revoked fact excluded', !afterRevoke.facts.some(f => f.id === rec2.id));
+
+  const lesson = await tool('record_fact', { kind: 'gotcha', title: 'Lesson', body: 'Do it once.', improves: '/skills/a/SKILL.md', evidence: [evidence] });
+  const opened = await tool('retro', {});
+  check('retro lists the open lesson under its target', opened.open?.[0]?.improves === '/skills/a/SKILL.md' && opened.open[0].lessons[0].id === lesson.id, JSON.stringify(opened));
+  await tool('update_fact', { id: lesson.id, improved: true });
+  check('an improved lesson leaves the list', (await tool('retro', {})).open.length === 0);
 
   console.log('\n10. errors are reported, not swallowed');
   const bad = await tool('record_fact', { kind: 'nonsense', title: 'x', body: 'y' });
