@@ -40,7 +40,7 @@ Caipira separates **what happened** from **what is currently true**:
   - **PostgreSQL and PL/pgSQL** (`.sql`: tables with their columns, views, types, functions, and the tables and functions a body uses)
 - Extracts structured symbols (`function`, `method`, `class`, `struct`, `interface`, `trait`, `enum`, `type`, `union`, `const`), structured parameters (`name`, `type_annotation`, `default_value`), `return_type`, `doc_summary`, normalized `signature_text`, 64-bit truncated SHA-256 `signature_hash` (`hex::encode(&Sha256::digest(&payload)[..8])`), and dependency edges (`calls`, `imports`, `uses_type`, `extends`, `implements`).
 - **Three-tier incremental sync**: `(size, mtime_ms)` fast gate → `sha256` content gate → `tree-sitter` parse only on modified files, plus probe-based cross-file relinking (`ast_links` / `ast_link_probes`) so newly added or edited exports automatically resolve callers and importers across the workspace. Stored symbol rows (`1`-based line spans and `params_json`) are validated on read so corrupt rows fail transactionally without partial writes.
-- **Zero-spawn read path**: Symbol searches (`workspace_symbols`) and deep symbol inspections (`inspect_symbol`) run as pure in-process SQLite queries (`ast_files`, `ast_symbols`, `ast_edges`, `ast_symbols_fts`) in `ast.js`.
+- **Always current symbols**: Every symbol call first syncs the index, which costs one `stat` per unchanged file (about 12 ms for 800 files), so long sessions see edits made by shell commands, git, or other agents. The searches themselves (`workspace_symbols`, `inspect_symbol`) run as pure in-process SQLite queries (`ast_files`, `ast_symbols`, `ast_edges`, `ast_symbols_fts`) in `ast.js`.
 
 ### 3. High-Precision Prompt Injection & Subpath Recall (`inject.js`)
 - **Silence by default on prompts**: Prompt-driven injection (`buildPromptInjection`) gates independently on **term coverage** (`MIN_COVERAGE = 0.4` over meaningful domain terms) and **evidence trust** (`MIN_TRUST = 0.25`, combining state weight, confidence, evidence freshness, and TTL). Unrelated prompts inject `null`.
@@ -209,7 +209,7 @@ Once registered, Caipira exposes **12 tools** to your coding agent over MCP:
 - **`list_workspaces`**: List all registered workspaces in `master.db` with their root paths, database files, and last-seen timestamps.
 
 #### Structural Code Intelligence Layer (AST Symbols)
-- **`workspace_symbols`**: Find definitions by `query` (FTS5 over name, qualified name, signature, and docstring) or outline one file or folder with `path_prefix`, filtered by `kind`, `public_only`, and `limit`. Results are grouped by file with each symbol's id, line range, signature, and first doc words. The index refreshes incrementally on first use.
+- **`workspace_symbols`**: Find definitions by `query` (FTS5 over name, qualified name, signature, and docstring) or outline one file or folder with `path_prefix`, filtered by `kind`, `public_only`, and `limit`. Results are grouped by file with each symbol's id, line range, signature, and first doc words. The index is synced at every call.
 - **`inspect_symbol`**: Inspect a symbol's contract and relationships without reading the file. `symbol` is an id, `"path/to/file.ts::Qualified.name"`, `"path/to/file.ts:line"`, or a name, optionally narrowed by `path`. Returns the signature, `params`, `return_type`, `doc_summary`, `callers`, `callees`, type use, inheritance, file imports, and anchored `facts` with live `evidence_status`; empty lists are left out.
 
 #### Episodic Layer (Observations & Sessions)

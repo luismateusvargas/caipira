@@ -38,7 +38,6 @@ let backfillTimer = null;
 // so it provisions the workspace itself rather than assuming a hook got there
 // first. Connections are cached per workspace: resolving is cheap, opening is not.
 const factConnections = new Map();
-const fullyIndexedWorkspaces = new Set();
 
 // `caipira prune --apply` can delete a workspace database under a running
 // server, and ensureWorkspace() then provisions a fresh file at the same path.
@@ -59,7 +58,6 @@ function factsFor(cwd) {
   if (entry && isStale(entry, workspace.dbFile)) {
     try { entry.db.close(); } catch {}
     factConnections.delete(workspace.dbFile);
-    fullyIndexedWorkspaces.delete(workspace.dbFile);
     entry = null;
   }
   if (!entry) {
@@ -78,7 +76,6 @@ function closeFactConnections() {
     try { entry.db.close(); } catch {}
   }
   factConnections.clear();
-  fullyIndexedWorkspaces.clear();
 }
 
 // Observations live in the same per-workspace database the hooks write to.
@@ -117,10 +114,11 @@ function closeAll() {
   closeFactConnections();
 }
 
+// Before every symbol answer: shell commands, git and other agents change files
+// without a hook, and a long session would hand out old line ranges. Unchanged
+// files cost one stat each, about 12 ms for 800 files.
 function ensureAstIndex(workspace) {
-  if (fullyIndexedWorkspaces.has(workspace.dbFile)) return;
   syncWorkspaceAst(workspace.root, workspace.dbFile);
-  fullyIndexedWorkspaces.add(workspace.dbFile);
 }
 
 function resolveSymbolEvidence(workspace, db, selectors) {
@@ -493,7 +491,7 @@ async function handle(msg) {
           },
           {
             name: 'workspace_symbols',
-            description: 'Find where code is defined, instead of grepping or opening files. Two uses: query = part of a function, type or method name finds its definitions anywhere; path_prefix = one file outlines that file. Results are grouped by file; each symbol has its id, line range, signature and first doc words. Then read only those lines, or pass the id to inspect_symbol for callers. The index refreshes itself. Covers JavaScript, TypeScript, Vue, Python, Rust, Go, C, C++, C#, HLSL, ShaderLab, shell and PostgreSQL. For text inside function bodies, use grep.',
+            description: 'Find where code is defined, instead of grepping or opening files. Two uses: query = part of a function, type or method name finds its definitions anywhere; path_prefix = one file outlines that file. Results are grouped by file; each symbol has its id, line range, signature and first doc words. Then read only those lines, or pass the id to inspect_symbol for callers. The index is brought up to date at every call, so results include edits made a moment ago. Covers JavaScript, TypeScript, Vue, Python, Rust, Go, C, C++, C#, HLSL, ShaderLab, shell and PostgreSQL. For text inside function bodies, use grep.',
             inputSchema: { type: 'object', properties: {
               query: { type: 'string', description: 'A name or part of one, e.g. "addUser"; words from the signature or doc comment also match' },
               kind: { type: 'string', description: 'Only this kind: function, method, class, struct, interface, trait, enum, type, union, const or variable' },
@@ -738,7 +736,8 @@ async function handleToolCall(id, params) {
         if (detail && args.path && detail.symbol.path !== args.path) {
           throw new Error('symbol id does not belong to the requested path');
         }
-        const output = detail && Object.fromEntries(Object.entries(detail)
+        if (!detail) throw new Error('no such symbol; an id changes when its file is edited, so look the name up again');
+        const output = Object.fromEntries(Object.entries(detail)
           .filter(([, value]) => !Array.isArray(value) || value.length));
         result = { content: [{ type: 'text', text: JSON.stringify(output) }] };
         break;

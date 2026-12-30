@@ -213,6 +213,15 @@ const { call, tool } = server;
   const betaDetail = await tool('inspect_symbol', { symbol: 'beta', path: 'b.js', cwd: partial });
   check('inspect_symbol sees the completed index', betaDetail?.symbol?.name === 'beta', JSON.stringify(betaDetail));
 
+  // Changed behind the server's back, as by a shell command or another agent.
+  fs.writeFileSync(path.join(partial, 'b.js'), '// moved\n\nfunction renamed() { return 2; }\nmodule.exports = { renamed };\n');
+  fs.writeFileSync(path.join(partial, 'c.js'), 'function gamma() { return 3; }\n');
+  const outlined = await tool('workspace_symbols', { cwd: partial });
+  const at = (file, name) => outlined.find(f => f.path === file)?.symbols.find(s => s.name === name)?.lines;
+  check('a running server sees files changed without a hook', at('b.js', 'renamed') === '3-3' && !at('b.js', 'beta') && at('c.js', 'gamma') === '1-1', JSON.stringify(outlined));
+  const gone = await tool('inspect_symbol', { symbol: betaDetail.symbol.id, cwd: partial });
+  check('an id from before the edit is refused, not answered with another symbol', Boolean(gone.__error), JSON.stringify(gone));
+
   console.log('\n3. search_facts finds it, in compressed and verbatim form');
   const verbatim = await tool('search_facts', { query: 'development server configuration' });
   check('verbatim query hits', verbatim.facts.some(f => f.id === rec.id), JSON.stringify(verbatim.facts.map(f => f.title)));
