@@ -1,7 +1,20 @@
 {
   "name": "@luismateusvargas/caipira",
   "version": "2.3.1",
-  "description": "Local-first cross-client memory, polyglot Rust AST symbol engine, prose compression, and interactive graph inspector.",
+  "description": "Shared local memory for Claude Code, Codex, and Antigravity that flags facts when the code behind them changes.",
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "claude-code",
+    "codex",
+    "antigravity",
+    "agent-memory",
+    "ai-agents",
+    "code-intelligence",
+    "tree-sitter",
+    "sqlite",
+    "local-first"
+  ],
   "license": "GPL-3.0-only",
   "repository": {
     "type": "git",

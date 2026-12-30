@@ -1,67 +1,40 @@
 # Caipira
 
-**Local-first, zero-daemon, cross-client memory, polyglot Rust AST symbol engine, boundary-protected prose compression, and interactive graph inspector for coding agents.**
+**Shared memory for Claude Code, Codex, and Antigravity.** What one agent learns, the others know, and Caipira flags it when the code behind it changes. Local SQLite, no daemon, no cloud.
 
-Caipira gives **Claude Code**, **Codex**, and **Antigravity** a shared, persistent, per-workspace SQLite second brain and structural code intelligence layer. During agent sessions, there is no background daemon, no cloud dependency, and no external vector database—everything runs locally over `stdio`, direct SQLite (`better-sqlite3` with WAL + FTS5), a compiled Rust `tree-sitter` AST engine (`caipira-ast`), and a local quantized ONNX embedding model (`Xenova/all-MiniLM-L6-v2`). When you want to inspect or curate a workspace visually, `caipira explore` launches an on-demand local graph and symbol workbench on `127.0.0.1:4777`.
+![Caipira demo: an agent records a decision, another agent recalls it, a code change flags it for review, and the blast radius of a function is shown](https://raw.githubusercontent.com/luismateusvargas/caipira/master/docs/images/demo.gif)
 
----
+```sh
+npm install --global @luismateusvargas/caipira
+caipira install
+```
 
-## What It Is & How It Helps
+You need Node.js 20 or newer and network access for the first install. The package is about 222 MB unpacked, because it bundles the embedding model and prebuilt binaries. See [Installation](#installation) for supported platforms and what the installer changes.
 
-Coding sessions across different AI clients normally lose context as soon as a transcript ends—forcing every new session to re-read files, re-trace call graphs, and re-derive architecture decisions from scratch. Caipira solves this through five core mechanisms:
+## Why Caipira
 
-### 1. Two-Tier Memory Architecture (`facts.js` + `store.js`)
-Caipira separates **what happened** from **what is currently true**:
+- **One memory for every agent.** Record a decision in Claude Code and get it back in Codex or Antigravity.
+- **Facts that know when they are stale.** A fact can be tied to a file or a function. If that function's signature changes, the fact is marked `NEEDS REVIEW`. An edit inside its body does not raise a false alarm.
+- **Code answers without opening the file.** Agents can ask for a function's signature, callers, and callees across 13 language families.
+- **A map you can explore.** `caipira explore` shows your files, symbols, and facts, and what a change can reach.
+- **Yours.** Everything is stored in SQLite on your machine. Only `caipira install` uses the network.
 
-- **Facts (`facts.js` — Standing Knowledge Layer)**:
-  - Durable statements of current truth (`decision`, `constraint`, `preference`, `status`, `gotcha`) stored **verbatim** so exact technical terms, paths, and identifiers are never altered.
-  - **Two-tier file evidence (`fact_evidence`)**: When a fact is recorded with `evidence: ["/abs/path/to/file.js"]`, Caipira stores the file's `size`, `mtime`, and `sha256`. On subsequent checks, `fs.statSync` acts as a microsecond fast gate; only if `size` or `mtime` moved does Caipira compute `sha256` to verify whether content changed.
-  - **Symbol-level AST signature anchors (`fact_symbol_evidence`)**: Facts can be anchored to specific symbols (`evidence_symbols: ["src/store.ts::UserStore.addUser"]`) or line ranges (`evidence_ranges: [{ path, start_line, end_line }]`). Writes (`record_fact`, `update_fact`, and Explore mutations) fail closed if an anchored file cannot be re-parsed. On subsequent checks, internal edits to a function body that leave its normalized `signature_hash` intact **do not** trigger false drift—the file hash is automatically re-baselined while keeping the fact `active`. Only when the anchored symbol's signature changes or the symbol is removed does Caipira flip the fact to `needs_review`; if the parser is unavailable or hits its deadline (`AstRefreshScope`), unchecked symbol anchors are reported via `unchecked` rather than silently trusted or falsely marked drifted.
-- **Observations & Session Digests (`store.js` — Episodic Layer)**:
-  - Append-only log of session prompts, tool calls, model invocations, and session summaries captured automatically by lifecycle hooks.
-  - Automatically strips `<private>...</private>` blocks and compresses prose (`compress.js`) while strictly preserving code fences, inline code, URLs, file paths, dates, versions, numbers, and identifiers.
-  - At `Stop` / `SessionEnd`, Caipira deterministically synthesizes a multi-turn **`session_digest`** observation (intent, key decisions, modified files/symbols, and verification commands) and records touched files/symbols in `session_touches`.
-  - Indexed with dual-form FTS5 (`porter unicode61`, matching both abbreviated and expanded lexicon forms) and backfilled on idle with 384-dimensional local embeddings for hybrid BM25 + cosine similarity search.
+![Territory map of Caipira's own source code](https://raw.githubusercontent.com/luismateusvargas/caipira/master/docs/images/map.png)
 
-### 2. Polyglot Incremental Rust AST Engine (`rust/caipira-ast` + `ast.js`)
-- A standalone Rust binary (`caipira-ast`) powered by `tree-sitter`, `ignore`, and `rayon` indexes **13 language families**:
-  - **JavaScript** (`.js`, `.mjs`, `.cjs`)
-  - **TypeScript** (`.ts`, `.mts`, `.cts`)
-  - **React JSX / TSX** (`.jsx`, `.tsx`)
-  - **Vue 3 SFCs** (`.vue`, with line-preserving masking of non-`<script>` / `<script setup>` blocks so line numbers match the original file)
-  - **Python** (`.py`)
-  - **Rust** (`.rs`)
-  - **Go** (`.go`)
-  - **C / C++** (`.c`, `.h`, `.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`)
-  - **C#** (`.cs`; names are qualified by type, not by namespace, and calls into other files are matched by name)
-  - **HLSL** (`.hlsl`, `.hlsli`, `.cginc`, `.compute`)
-  - **Unity ShaderLab** (`.shader`: the HLSL blocks at their original lines, and the shader itself with its material properties)
-  - **Shell** (`.sh`, `.bash`: functions, the calls between them, and sourced files)
-  - **PostgreSQL and PL/pgSQL** (`.sql`: tables with their columns, views, types, functions, and the tables and functions a body uses)
-- Extracts structured symbols (`function`, `method`, `class`, `struct`, `interface`, `trait`, `enum`, `type`, `union`, `const`), structured parameters (`name`, `type_annotation`, `default_value`), `return_type`, `doc_summary`, normalized `signature_text`, 64-bit truncated SHA-256 `signature_hash` (`hex::encode(&Sha256::digest(&payload)[..8])`), and dependency edges (`calls`, `imports`, `uses_type`, `extends`, `implements`).
-- **Three-tier incremental sync**: `(size, mtime_ms)` fast gate → `sha256` content gate → `tree-sitter` parse only on modified files, plus probe-based cross-file relinking (`ast_links` / `ast_link_probes`) so newly added or edited exports automatically resolve callers and importers across the workspace. Stored symbol rows (`1`-based line spans and `params_json`) are validated on read so corrupt rows fail transactionally without partial writes.
-- **Always current symbols**: Every symbol call first syncs the index, which costs one `stat` per unchanged file (about 12 ms for 800 files), so long sessions see edits made by shell commands, git, or other agents. The searches themselves (`workspace_symbols`, `inspect_symbol`) run as pure in-process SQLite queries (`ast_files`, `ast_symbols`, `ast_edges`, `ast_symbols_fts`) in `ast.js`.
+## Numbers From Real Use
 
-### 3. High-Precision Prompt Injection & Subpath Recall (`inject.js`)
-- **Silence by default on prompts**: Prompt-driven injection (`buildPromptInjection`) gates independently on **term coverage** (`MIN_COVERAGE = 0.4` over meaningful domain terms) and **evidence trust** (`MIN_TRUST = 0.25`, combining state weight, confidence, evidence freshness, and TTL). Unrelated prompts inject `null`.
-- **Subpath-aware session start (`buildInjection`)**: Boosts facts whose evidence files or symbol anchors lie under the session's active subdirectory (`+0.25`; the workspace root, cwd, and existing evidence files are compared by their real paths, so a workspace registered or recorded through any symlink keeps its locality, while deleted evidence is compared as recorded), flags every fact in `needs_review` state or with changed evidence as `(NEEDS REVIEW)`, includes recent episodic session digests (`Recent sessions:`), and injects the workspace's global public symbol map (`Workspace symbols:`) as `- path::qualified_name (kind Lstart-end)` lines within a 24,000-character startup budget (at most 64,000 via `opts.budget`). When the map does not fit, symbols are kept by priority — active subpath, then incoming call/type/import fan-in, then shallower paths — printed in deterministic `(subpath, path, line)` order, and closed with a `(... N more public symbols omitted to fit budget; use workspace_symbols or inspect_symbol)` notice, which still appears under the header when not even one symbol fits. A block that cannot be read is left out and reported on stderr while the others are kept.
-- **Cache-safe prompt turns**: `UserPromptSubmit` and later Antigravity `PreInvocation` steps inject only prompt-matched facts (`Caipira recalled facts:`) and drift notices. They never repeat `Workspace symbols:` or `Recent sessions:`, so the conversation prefix stays cacheable and an unrelated prompt injects nothing.
+One day (2026-12-30) in one private project, with Caipira active in both clients:
 
-### 4. Fail-Open Cross-Client Lifecycle Adapter (`hooks/universal-hook.js`)
-- A single hook adapter handles lifecycle payloads for Claude Code, Codex, and Antigravity (`SessionStart`, `UserPromptSubmit`, `PostToolUse`, `PreInvocation`, `PostInvocation`, `Stop`, `SessionEnd`).
-- **Once-per-session context**: `SessionStart` (Claude Code, Codex) and the first `PreInvocation` (Antigravity) incrementally sync the workspace AST index (`caipira-ast index`, 5 s timeout), re-verify every fact, and inject standing facts, recent session digests, and the global public symbol map once. If `caipira-ast` is missing, times out, or fails, the hook logs to stderr and injects from the existing index; a sync that could not read some paths keeps their previous symbols and logs a bounded warning. `UserPromptSubmit` injects only prompt-matched facts and drift notices.
-- **Bounded startup**: All parser work for recall — the sync, then any per-file re-index an evidence check needs (2 s each, at most once per file per run) — ends within 9 s of the hook starting, below the 15 s hook timeout the installer registers. After a parser timeout or a missing parser nothing more is spawned, and symbol evidence that could not be re-checked keeps its fact from counting as verified: in standing, prompt, and Antigravity first-step recall it is marked `(NEEDS REVIEW — symbol evidence could not be checked)`.
-- **Real-time AST delta & blast-radius reminders**: On `PostToolUse` file writes (`Edit`, `Write`, `edit_file`, `write_file`, `MultiEdit`, `apply_patch`), Caipira runs `caipira-ast update-file` (<50 ms). When a modified or removed symbol's signature changes and has callers or anchored facts, the hook emits a concise model-visible reminder (`hookSpecificOutput.additionalContext` / `injectSteps`) showing the before/after signature, affected callers, and facts moved to `needs_review`.
-- Always exits `0` with valid client JSON so a memory or parser error can never block your coding client. Malformed or non-object input, wrongly typed fields, and storage failures get the client's plain acknowledgement (`{}` for Codex and Antigravity, `{"continue":true}` for Claude Code); the details go to stderr only.
+| | Claude Code | Codex |
+| :--- | ---: | ---: |
+| Sessions | 17 | 93 |
+| Model calls | 418 | 1,254 |
+| Input tokens | 65.5 M | 65.5 M |
+| Input read from prompt cache | 94.3% | 93.1% |
 
-### 5. Interactive Graph & Symbol Workbench (`caipira explore`)
-- Launches a local HTTP server (`explore-server.js` on `127.0.0.1:4777`) serving a compiled React 19 + TypeScript + HTML5 Canvas application (`explore-ui/dist`) styled in a dark-gray (`#0d0e11` / `#14161b` / `#1c1f26`) and crimson (`#7f1d1d` / `#b91c1c` / `#dc2626`) palette:
-  - **Territory Map**: The graph is laid out like a game map rather than a force cloud. Directories become nested regions, chains of single-child directories merge (`sota_app/src`), each file is a card listing its symbols (long files wrap into columns), facts sit in a `Knowledge` region by category with drifted ones first, and sessions sit newest first in `Sessions`. The layout is deterministic and overlap-free, and labels never collide. Detail follows the zoom: from afar you see regions and their names, nearer you see file cards, and close up you see symbol names with caller counts. Drag to pan, use the wheel or `+`/`-` to zoom, double-click to travel into a region or card, click a region too small to show its content to zoom into it, and use the minimap or the "you are here" trail to jump. Hovering or selecting a node draws its own links, colour-coded by kind, and labels where they lead. Hovering a region header draws that region's routes to the rest of the map. The side panel toggles layers (files, unindexed files, symbols, facts, superseded facts — hidden by default — and sessions) and link kinds, can draw routes between regions, and holds a region tree that hides a region or travels to it. The explorer requests up to 5,000 nodes per graph.
-  - **4 Graph Perspectives**: `Unified` (files, symbols, facts, and sessions), `Architecture` (code structure, call graph, imports, type dependencies, and inheritance), `Knowledge` (standing facts, sessions, and evidence targets), and `Impact` (1–3 hop blast-radius neighborhood around any focused symbol). Fact nodes carry `symbolAnchors` (counted from the stored anchors, whatever edges a view or cap keeps) and `uncheckedSymbols`; an anchored fact whose count is positive or unknown is drawn with a dashed outline and described `Evidence not checked` on hover and in its summary, while `trust` stays the stored score.
-  - **Madar-Style Symbol Inspector Drawer**: Inspects any symbol's `RECEIVES (INPUTS)` (parameter names, clickable workspace type annotations, default values), `RETURNS (OUTPUT)`, docstring summary, `CALLED BY (UPSTREAM)` and `CALLS (DOWNSTREAM)` (including unique member-call resolution), `TYPE CONNECTIONS`, `LINKED FACTS` (with live drift badges, `Focus Impact`, and `+ Attach Fact`; each carries `unchecked_symbols` beside the index comparison in `evidence_status`, so a signature match whose evidence was not re-read is marked `Evidence not checked` and labelled as last indexed), and a workspace-confined source code preview.
-  - **Live Knowledge Board**: Browse, search, and filter facts by category (`decision`, `constraint`, `preference`, `status`, `gotcha`) and state (`active`, `needs_review`, `superseded`). Create facts anchored to symbols or files, edit in place, supersede with a replacement fact, archive (`revoked`), reaffirm drifted facts (re-indexing evidence files via `caipira-ast` and re-baselining `signature_hash` + `sha256`), or trigger an explicit `Re-check Drift`. Each fact from `/api/facts` carries `uncheckedSymbols`: how many symbol anchors the newest check covering the fact (a re-check, a text search — including candidates it checked but did not return — or a write that re-read its anchors; kept per workspace database) could not re-read from source, or `null` when no check covered the fact. A symbol's `current` compares its anchor with the indexed signature, so the board marks an anchored fact whose count is positive or unknown `Evidence not checked` and labels its trust unverified, separately from `NEEDS REVIEW` and `changed`.
-  - **Omni-Search (`Ctrl+K` / `Cmd+K`)**: Instant search across symbol names, parameter types, return types, file paths, and standing facts.
-  - **Hardened Local Security**: Loopback binding by default, DNS-rebinding `Host` header check, same-origin `application/json` CSRF enforcement on writes, strict CSP headers, and symlink-aware workspace path confinement.
+Codex called `inspect_symbol` 89 times. In the 88 calls that could be matched to a file, the median answer was 3,161 characters and the median file was 30,171 bytes.
+
+**These numbers do not show savings.** There was no run without Caipira to compare with, the clients do their own prompt caching, and Codex also ran commands on every one of those files in the same session.
 
 ---
 
@@ -225,6 +198,67 @@ Any text wrapped in `<private>...</private>` inside prompts, tool outputs, or su
 ```text
 Connected to staging DB with token <private>sk-live-secret</private>.
 ```
+
+---
+
+## How It Works
+
+Caipira gives **Claude Code**, **Codex**, and **Antigravity** a shared, persistent, per-workspace SQLite second brain and structural code intelligence layer. During agent sessions, there is no background daemon, no cloud dependency, and no external vector database—everything runs locally over `stdio`, direct SQLite (`better-sqlite3` with WAL + FTS5), a compiled Rust `tree-sitter` AST engine (`caipira-ast`), and a local quantized ONNX embedding model (`Xenova/all-MiniLM-L6-v2`). When you want to inspect or curate a workspace visually, `caipira explore` launches an on-demand local graph and symbol workbench on `127.0.0.1:4777`.
+
+Coding sessions across different AI clients normally lose context as soon as a transcript ends—forcing every new session to re-read files, re-trace call graphs, and re-derive architecture decisions from scratch. Caipira solves this through five core mechanisms:
+
+### 1. Two-Tier Memory Architecture (`facts.js` + `store.js`)
+Caipira separates **what happened** from **what is currently true**:
+
+- **Facts (`facts.js` — Standing Knowledge Layer)**:
+  - Durable statements of current truth (`decision`, `constraint`, `preference`, `status`, `gotcha`) stored **verbatim** so exact technical terms, paths, and identifiers are never altered.
+  - **Two-tier file evidence (`fact_evidence`)**: When a fact is recorded with `evidence: ["/abs/path/to/file.js"]`, Caipira stores the file's `size`, `mtime`, and `sha256`. On subsequent checks, `fs.statSync` acts as a microsecond fast gate; only if `size` or `mtime` moved does Caipira compute `sha256` to verify whether content changed.
+  - **Symbol-level AST signature anchors (`fact_symbol_evidence`)**: Facts can be anchored to specific symbols (`evidence_symbols: ["src/store.ts::UserStore.addUser"]`) or line ranges (`evidence_ranges: [{ path, start_line, end_line }]`). Writes (`record_fact`, `update_fact`, and Explore mutations) fail closed if an anchored file cannot be re-parsed. On subsequent checks, internal edits to a function body that leave its normalized `signature_hash` intact **do not** trigger false drift—the file hash is automatically re-baselined while keeping the fact `active`. Only when the anchored symbol's signature changes or the symbol is removed does Caipira flip the fact to `needs_review`; if the parser is unavailable or hits its deadline (`AstRefreshScope`), unchecked symbol anchors are reported via `unchecked` rather than silently trusted or falsely marked drifted.
+- **Observations & Session Digests (`store.js` — Episodic Layer)**:
+  - Append-only log of session prompts, tool calls, model invocations, and session summaries captured automatically by lifecycle hooks.
+  - Automatically strips `<private>...</private>` blocks and compresses prose (`compress.js`) while strictly preserving code fences, inline code, URLs, file paths, dates, versions, numbers, and identifiers.
+  - At `Stop` / `SessionEnd`, Caipira deterministically synthesizes a multi-turn **`session_digest`** observation (intent, key decisions, modified files/symbols, and verification commands) and records touched files/symbols in `session_touches`.
+  - Indexed with dual-form FTS5 (`porter unicode61`, matching both abbreviated and expanded lexicon forms) and backfilled on idle with 384-dimensional local embeddings for hybrid BM25 + cosine similarity search.
+
+### 2. Polyglot Incremental Rust AST Engine (`rust/caipira-ast` + `ast.js`)
+- A standalone Rust binary (`caipira-ast`) powered by `tree-sitter`, `ignore`, and `rayon` indexes **13 language families**:
+  - **JavaScript** (`.js`, `.mjs`, `.cjs`)
+  - **TypeScript** (`.ts`, `.mts`, `.cts`)
+  - **React JSX / TSX** (`.jsx`, `.tsx`)
+  - **Vue 3 SFCs** (`.vue`, with line-preserving masking of non-`<script>` / `<script setup>` blocks so line numbers match the original file)
+  - **Python** (`.py`)
+  - **Rust** (`.rs`)
+  - **Go** (`.go`)
+  - **C / C++** (`.c`, `.h`, `.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`)
+  - **C#** (`.cs`; names are qualified by type, not by namespace, and calls into other files are matched by name)
+  - **HLSL** (`.hlsl`, `.hlsli`, `.cginc`, `.compute`)
+  - **Unity ShaderLab** (`.shader`: the HLSL blocks at their original lines, and the shader itself with its material properties)
+  - **Shell** (`.sh`, `.bash`: functions, the calls between them, and sourced files)
+  - **PostgreSQL and PL/pgSQL** (`.sql`: tables with their columns, views, types, functions, and the tables and functions a body uses)
+- Extracts structured symbols (`function`, `method`, `class`, `struct`, `interface`, `trait`, `enum`, `type`, `union`, `const`), structured parameters (`name`, `type_annotation`, `default_value`), `return_type`, `doc_summary`, normalized `signature_text`, 64-bit truncated SHA-256 `signature_hash` (`hex::encode(&Sha256::digest(&payload)[..8])`), and dependency edges (`calls`, `imports`, `uses_type`, `extends`, `implements`).
+- **Three-tier incremental sync**: `(size, mtime_ms)` fast gate → `sha256` content gate → `tree-sitter` parse only on modified files, plus probe-based cross-file relinking (`ast_links` / `ast_link_probes`) so newly added or edited exports automatically resolve callers and importers across the workspace. Stored symbol rows (`1`-based line spans and `params_json`) are validated on read so corrupt rows fail transactionally without partial writes.
+- **Always current symbols**: Every symbol call first syncs the index, which costs one `stat` per unchanged file (about 12 ms for 800 files), so long sessions see edits made by shell commands, git, or other agents. The searches themselves (`workspace_symbols`, `inspect_symbol`) run as pure in-process SQLite queries (`ast_files`, `ast_symbols`, `ast_edges`, `ast_symbols_fts`) in `ast.js`.
+
+### 3. High-Precision Prompt Injection & Subpath Recall (`inject.js`)
+- **Silence by default on prompts**: Prompt-driven injection (`buildPromptInjection`) gates independently on **term coverage** (`MIN_COVERAGE = 0.4` over meaningful domain terms) and **evidence trust** (`MIN_TRUST = 0.25`, combining state weight, confidence, evidence freshness, and TTL). Unrelated prompts inject `null`.
+- **Subpath-aware session start (`buildInjection`)**: Boosts facts whose evidence files or symbol anchors lie under the session's active subdirectory (`+0.25`; the workspace root, cwd, and existing evidence files are compared by their real paths, so a workspace registered or recorded through any symlink keeps its locality, while deleted evidence is compared as recorded), flags every fact in `needs_review` state or with changed evidence as `(NEEDS REVIEW)`, includes recent episodic session digests (`Recent sessions:`), and injects the workspace's global public symbol map (`Workspace symbols:`) as `- path::qualified_name (kind Lstart-end)` lines within a 9,500-byte budget for the whole startup message (at most 64,000 via `opts.budget`), because Claude Code and Codex cut longer hook output. When the map does not fit, symbols are kept by priority — active subpath, then incoming call/type/import fan-in, then shallower paths — printed in deterministic `(subpath, path, line)` order, and closed with a `(... N more public symbols omitted to fit budget; use workspace_symbols or inspect_symbol)` notice, which still appears under the header when not even one symbol fits. A block that cannot be read is left out and reported on stderr while the others are kept.
+- **Cache-safe prompt turns**: `UserPromptSubmit` and later Antigravity `PreInvocation` steps inject only prompt-matched facts (`Caipira recalled facts:`) and drift notices. They never repeat `Workspace symbols:` or `Recent sessions:`, so the conversation prefix stays cacheable and an unrelated prompt injects nothing.
+
+### 4. Fail-Open Cross-Client Lifecycle Adapter (`hooks/universal-hook.js`)
+- A single hook adapter handles lifecycle payloads for Claude Code, Codex, and Antigravity (`SessionStart`, `UserPromptSubmit`, `PostToolUse`, `PreInvocation`, `PostInvocation`, `Stop`, `SessionEnd`).
+- **Once-per-session context**: `SessionStart` (Claude Code, Codex) and the first `PreInvocation` (Antigravity) incrementally sync the workspace AST index (`caipira-ast index`, 5 s timeout), re-verify every fact, and inject standing facts, recent session digests, and the global public symbol map once. If `caipira-ast` is missing, times out, or fails, the hook logs to stderr and injects from the existing index; a sync that could not read some paths keeps their previous symbols and logs a bounded warning. `UserPromptSubmit` injects only prompt-matched facts and drift notices.
+- **Bounded startup**: All parser work for recall — the sync, then any per-file re-index an evidence check needs (2 s each, at most once per file per run) — ends within 9 s of the hook starting, below the 15 s hook timeout the installer registers. After a parser timeout or a missing parser nothing more is spawned, and symbol evidence that could not be re-checked keeps its fact from counting as verified: in standing, prompt, and Antigravity first-step recall it is marked `(NEEDS REVIEW — symbol evidence could not be checked)`.
+- **Real-time AST delta & blast-radius reminders**: On `PostToolUse` file writes (`Edit`, `Write`, `edit_file`, `write_file`, `MultiEdit`, `apply_patch`), Caipira runs `caipira-ast update-file` (<50 ms). When a modified or removed symbol's signature changes and has callers or anchored facts, the hook emits a concise model-visible reminder (`hookSpecificOutput.additionalContext` / `injectSteps`) showing the before/after signature, affected callers, and facts moved to `needs_review`.
+- Always exits `0` with valid client JSON so a memory or parser error can never block your coding client. Malformed or non-object input, wrongly typed fields, and storage failures get the client's plain acknowledgement (`{}` for Codex and Antigravity, `{"continue":true}` for Claude Code); the details go to stderr only.
+
+### 5. Interactive Graph & Symbol Workbench (`caipira explore`)
+- Launches a local HTTP server (`explore-server.js` on `127.0.0.1:4777`) serving a compiled React 19 + TypeScript + HTML5 Canvas application (`explore-ui/dist`) styled in a dark-gray (`#0d0e11` / `#14161b` / `#1c1f26`) and crimson (`#7f1d1d` / `#b91c1c` / `#dc2626`) palette:
+  - **Territory Map**: The graph is laid out like a game map rather than a force cloud. Directories become nested regions, chains of single-child directories merge (`sota_app/src`), each file is a card listing its symbols (long files wrap into columns), facts sit in a `Knowledge` region by category with drifted ones first, and sessions sit newest first in `Sessions`. The layout is deterministic and overlap-free, and labels never collide. Detail follows the zoom: from afar you see regions and their names, nearer you see file cards, and close up you see symbol names with caller counts. Drag to pan, use the wheel or `+`/`-` to zoom, double-click to travel into a region or card, click a region too small to show its content to zoom into it, and use the minimap or the "you are here" trail to jump. Hovering or selecting a node draws its own links, colour-coded by kind, and labels where they lead. Hovering a region header draws that region's routes to the rest of the map. The side panel toggles layers (files, unindexed files, symbols, facts, superseded facts — hidden by default — and sessions) and link kinds, can draw routes between regions, and holds a region tree that hides a region or travels to it. The explorer requests up to 5,000 nodes per graph.
+  - **4 Graph Perspectives**: `Unified` (files, symbols, facts, and sessions), `Architecture` (code structure, call graph, imports, type dependencies, and inheritance), `Knowledge` (standing facts, sessions, and evidence targets), and `Impact` (1–3 hop blast-radius neighborhood around any focused symbol). Fact nodes carry `symbolAnchors` (counted from the stored anchors, whatever edges a view or cap keeps) and `uncheckedSymbols`; an anchored fact whose count is positive or unknown is drawn with a dashed outline and described `Evidence not checked` on hover and in its summary, while `trust` stays the stored score.
+  - **Madar-Style Symbol Inspector Drawer**: Inspects any symbol's `RECEIVES (INPUTS)` (parameter names, clickable workspace type annotations, default values), `RETURNS (OUTPUT)`, docstring summary, `CALLED BY (UPSTREAM)` and `CALLS (DOWNSTREAM)` (including unique member-call resolution), `TYPE CONNECTIONS`, `LINKED FACTS` (with live drift badges, `Focus Impact`, and `+ Attach Fact`; each carries `unchecked_symbols` beside the index comparison in `evidence_status`, so a signature match whose evidence was not re-read is marked `Evidence not checked` and labelled as last indexed), and a workspace-confined source code preview.
+  - **Live Knowledge Board**: Browse, search, and filter facts by category (`decision`, `constraint`, `preference`, `status`, `gotcha`) and state (`active`, `needs_review`, `superseded`). Create facts anchored to symbols or files, edit in place, supersede with a replacement fact, archive (`revoked`), reaffirm drifted facts (re-indexing evidence files via `caipira-ast` and re-baselining `signature_hash` + `sha256`), or trigger an explicit `Re-check Drift`. Each fact from `/api/facts` carries `uncheckedSymbols`: how many symbol anchors the newest check covering the fact (a re-check, a text search — including candidates it checked but did not return — or a write that re-read its anchors; kept per workspace database) could not re-read from source, or `null` when no check covered the fact. A symbol's `current` compares its anchor with the indexed signature, so the board marks an anchored fact whose count is positive or unknown `Evidence not checked` and labels its trust unverified, separately from `NEEDS REVIEW` and `changed`.
+  - **Omni-Search (`Ctrl+K` / `Cmd+K`)**: Instant search across symbol names, parameter types, return types, file paths, and standing facts.
+  - **Hardened Local Security**: Loopback binding by default, DNS-rebinding `Host` header check, same-origin `application/json` CSRF enforcement on writes, strict CSP headers, and symlink-aware workspace path confinement.
 
 ---
 
