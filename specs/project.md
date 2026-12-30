@@ -153,8 +153,8 @@ sh -n caipira.sh && git diff --check
 ## Evidence and unknowns
 
 - **Verified paths (2026-10-22):** `runtime.js`, `install.js`, `bin/caipira-cli.js`, `caipira.sh`, `caipira.cmd`, `hooks/universal-hook.js`, `mcp.js`, `errors.js`, `store.js`, `facts.js`, `inject.js`, `ast.js`, `workspace.js`, `migrate.js`, `explore-server.js`, `explore-ui/`, `rust/caipira-ast/`, `runtime/package.json`, `.github/workflows/release.yml`, `test/`.
-- **Verification at release v2.3.1 (Linux x64, 2026-12-30).**
-  - Node suites: 1,109 passed, 0 failed on Node 22.23.4. Rust: 58 tests passed; clippy is clean. UI: typecheck passed and 60 tests passed.
+- **Verification at release v2.3.2 (Linux x64, 2026-12-30).**
+  - Node suites: 1,113 passed, 0 failed on Node 22.23.4. Rust: 58 tests passed; clippy is clean. UI: typecheck passed and 60 tests passed.
   - Static musl `linux-x64` AST built in `rust:1-alpine` (no `INTERP`/`NEEDED`). The added grammars grow the binary from 14 MB to 40 MB, about 5 MB compressed.
 - **Verification at release v2.2.0 (Linux x64, 2026-10-22).**
   - Node suites: 1,081 passed, 0 failed, 0 skipped on Node 22.23.4.
