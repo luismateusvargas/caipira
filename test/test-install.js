@@ -28,6 +28,16 @@ const check = (label, cond, extra) => {
   else { fail++; console.log('  FAIL ' + label + (extra !== undefined ? ' -> ' + extra : '')); }
 };
 
+// Windows can hold a folder for a moment after a program in it has ended.
+function renameSoon(from, to) {
+  for (let attempt = 1; ; attempt++) {
+    try { return fs.renameSync(from, to); } catch (error) {
+      if (!IS_WINDOWS || attempt === 20 || !['EPERM', 'EBUSY', 'EACCES'].includes(error.code)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+    }
+  }
+}
+
 function isolateRegistry(env, home) {
   if (!IS_WINDOWS) return env;
   // HOME cannot isolate HKCU; intercept the registry adapter in every CLI
@@ -417,7 +427,7 @@ check('deployed manifests equal the nested runtime manifests, not the npm bootst
   ['package.json', 'package-lock.json'].every(name => fs.readFileSync(path.join(npmPackage.live, name)).equals(fs.readFileSync(path.join(npmPackage.source, 'runtime', name)))));
 const oldRuntimeFixture = installFixture(['.claude']);
 const oldRelease = path.join(oldRuntimeFixture.live, 'node22', `node-v22.20.0-${process.platform === 'win32' ? 'win' : process.platform}-${process.arch}`);
-fs.renameSync(deploymentRuntimePaths(oldRuntimeFixture.live).directory, oldRelease);
+renameSoon(deploymentRuntimePaths(oldRuntimeFixture.live).directory, oldRelease);
 const oldRegistration = { mcpServers: { caipira: { command: path.join(oldRelease, IS_WINDOWS ? 'node.exe' : 'bin/node'), args: [path.join(oldRuntimeFixture.live, 'mcp.js')] } } };
 fs.writeFileSync(path.join(oldRuntimeFixture.home, '.claude.json'), JSON.stringify(oldRegistration));
 const runtimeUpgrade = oldRuntimeFixture.run('install');
@@ -590,7 +600,7 @@ launcherCheck('PATH launcher status reports the same deployment mode', pathStatu
 const cliDoctor = npmCliRun('doctor');
 check('npm CLI doctor inspects deployment paths', cliDoctor.status === 0 && cliDoctor.stdout.includes(deploymentRuntimePaths(empty.live).node), cliDoctor.stdout + cliDoctor.stderr);
 const runtimeDirectory = path.join(empty.live, 'node22');
-fs.renameSync(runtimeDirectory, `${runtimeDirectory}.saved`);
+renameSoon(runtimeDirectory, `${runtimeDirectory}.saved`);
 try {
   const missingLauncher = spawnSync(launchCommand, [...launchArgs, 'status'], { env: launcherEnv, cwd: workdir, encoding: 'utf8', timeout: MCP_SESSION_PROBE_TIMEOUT_MS });
   const missingCli = npmCliRun('status');
@@ -600,7 +610,7 @@ try {
     /run caipira install first/.test(`${missingCli.stdout}${missingCli.stderr}`), missingCli.stdout + missingCli.stderr);
   const missingDoctor = empty.run('doctor');
   check('doctor detects missing deployed runtime', missingDoctor.code === 1 && /\[FAIL\].*Node/.test(missingDoctor.out) && /run.*caipira install/.test(missingDoctor.out), missingDoctor.out);
-} finally { fs.renameSync(`${runtimeDirectory}.saved`, runtimeDirectory); }
+} finally { renameSoon(`${runtimeDirectory}.saved`, runtimeDirectory); }
 empty.env.CAIPIRA_FIXTURE_WRONG_VERSION = '1';
 const wrongVersionDoctor = empty.run('doctor');
 delete empty.env.CAIPIRA_FIXTURE_WRONG_VERSION;
@@ -1244,7 +1254,7 @@ async function remainingChecks() {
   const registration = JSON.parse(fs.readFileSync(path.join(shared.home, '.claude.json'))).mcpServers.caipira;
   check('registered MCP and hook interpreter paths are owned by deployment', registration.command === deploymentRuntimePaths(shared.live).node &&
     JSON.parse(fs.readFileSync(path.join(shared.home, '.claude/settings.json'))).hooks.UserPromptSubmit[0].hooks[0].command.includes(deploymentRuntimePaths(shared.live).node));
-  fs.renameSync(shared.source, `${shared.source}-moved`);
+  renameSoon(shared.source, `${shared.source}-moved`);
   const hook = JSON.parse(fs.readFileSync(path.join(shared.home, '.claude/settings.json'))).hooks.UserPromptSubmit[0].hooks[0].command;
   const sessionId = 'installed-shared-session';
   const captured = spawnSync(hook, { shell: IS_WINDOWS ? 'cmd.exe' : '/bin/sh', cwd: workspace, env: parentEnv,

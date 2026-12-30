@@ -268,7 +268,9 @@ const { call, tool } = server;
   const ws = await tool('list_workspaces', {});
   check('test workspace registered', ws.some(w => String(w.root).toLowerCase().includes('mcpws')));
   const otherWs = await tool('search_facts', { query: 'development server port', cwd: ROOT });
-  check('facts do NOT leak into another workspace', otherWs.facts.length === 0,
+  // The other workspace may hold facts of its own from earlier suites.
+  const foreign = otherWs.facts.filter(f => finalSearch.facts.some(own => own.title === f.title));
+  check('facts do NOT leak into another workspace', finalSearch.facts.length > 0 && foreign.length === 0,
     JSON.stringify(otherWs.facts.map(f => f.title)));
 
   // Isolation is the default, but it must be escapable on request — otherwise
@@ -284,7 +286,7 @@ const { call, tool } = server;
     scoped.searched_workspaces);
   check('scope=all warns that borrowed facts are not local truth',
     typeof scoped.note === 'string' && /another codebase/i.test(scoped.note), scoped.note);
-  check('default scope is still isolated', otherWs.facts.length === 0);
+  check('default scope is still isolated', foreign.length === 0 && otherWs.facts.every(f => !f.workspace));
 
   const loose = await tool('search_facts', { query: 'zebra development server port' });
   check('search_facts falls back to any word and says so', loose.match === 'any' && loose.facts.length > 0, JSON.stringify(loose).slice(0, 300));
