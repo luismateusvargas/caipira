@@ -20,13 +20,13 @@ const path = require('path');
 const { spawn } = require('child_process');
 const { logError } = require('./errors');
 let ensureWorkspace, listWorkspaces, openWorkspaceDb, machineId, FactStore, trustScore, VALID_KINDS;
-let AstEngineError, syncWorkspaceAst, updateFileAst, queryWorkspaceSymbols, inspectSymbol;
+let AstEngineError, syncWorkspaceAst, updateFileAst, queryWorkspaceSymbols, inspectSymbol, DOCUMENT_KINDS;
 
 function loadModules() {
   if (FactStore) return;
   try {
     ({ ensureWorkspace, listWorkspaces, openWorkspaceDb, machineId } = require('./workspace'));
-    ({ AstEngineError, syncWorkspaceAst, updateFileAst, queryWorkspaceSymbols, inspectSymbol } = require('./ast'));
+    ({ AstEngineError, syncWorkspaceAst, updateFileAst, queryWorkspaceSymbols, inspectSymbol, DOCUMENT_KINDS } = require('./ast'));
     ({ FactStore, trustScore, VALID_KINDS } = require('./facts'));
   } catch (error) {
     logError({ component: 'explore', operation: 'load modules', error });
@@ -400,6 +400,8 @@ function symbolIndex(rows) {
   const methodsByName = new Map();
   const push = (map, name, id) => { const list = map.get(name) || []; list.push(id); map.set(name, list); };
   for (const row of rows) {
+    // A heading named after a function is no call target, and must not make the name ambiguous.
+    if (DOCUMENT_KINDS.includes(row.kind)) continue;
     if (!byPathQualified.has(key(row.path, row.qualified_name))) byPathQualified.set(key(row.path, row.qualified_name), row.id);
     if (!byPathName.has(key(row.path, row.name))) byPathName.set(key(row.path, row.name), row.id);
     push(byQualified, row.qualified_name, row.id);

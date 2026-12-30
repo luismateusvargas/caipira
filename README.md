@@ -15,7 +15,7 @@ You need Node.js 20 or newer and network access for the first install. The packa
 
 - **One memory for every agent.** Record a decision in Claude Code and get it back in Codex or Antigravity.
 - **Facts that know when they are stale.** A fact can be tied to a file or a function. If that function's signature changes, the fact is marked `NEEDS REVIEW`. An edit inside its body does not raise a false alarm.
-- **Code answers without opening the file.** Agents can ask for a function's signature, callers, and callees across 13 language families.
+- **Code answers without opening the file.** Agents can ask for a function's signature, source, callers, and callees across 13 language families, and for one section of a Markdown or YAML file.
 - **A map you can explore.** `caipira explore` shows your files, symbols, and facts, and what a change can reach.
 - **Yours.** Everything is stored in SQLite on your machine. Only `caipira install` uses the network.
 
@@ -183,7 +183,7 @@ Once registered, Caipira exposes **12 tools** to your coding agent over MCP:
 
 #### Structural Code Intelligence Layer (AST Symbols)
 - **`workspace_symbols`**: Find definitions by `query` (FTS5 over name, qualified name, signature, and docstring) or outline one file or folder with `path_prefix`, filtered by `kind`, `public_only`, and `limit`. Results are grouped by file with each symbol's id, line range, signature, and first doc words. The index is synced at every call.
-- **`inspect_symbol`**: Inspect a symbol's contract and relationships without reading the file. `symbol` is an id, `"path/to/file.ts::Qualified.name"`, `"path/to/file.ts:line"`, or a name, optionally narrowed by `path`. Returns the signature, `params`, `return_type`, `doc_summary`, `callers`, `callees`, type use, inheritance, file imports, and anchored `facts` with live `evidence_status`; empty lists are left out.
+- **`inspect_symbol`**: Get a symbol's source code, contract and relationships without opening the file. `symbol` is an id, `"path/to/file.ts::Qualified.name"`, `"path/to/file.ts:line"`, or a name, optionally narrowed by `path`. Returns the signature, `params`, `return_type`, `doc_summary`, `callers`, `callees`, type use, inheritance, file imports, and anchored `facts` with live `evidence_status`; empty lists are left out. The source follows as a second, plain-text block (`path:first-last`, then the lines on disk), cut at 200 lines or 9,000 characters with a note naming the missing lines; `source: false` leaves it out.
 
 #### Episodic Layer (Observations & Sessions)
 - **`search`**: Hybrid FTS5 BM25 + 384-dim cosine similarity search over session observations and session digests (with automatic substring `LIKE` fallback).
@@ -235,6 +235,7 @@ Caipira separates **what happened** from **what is currently true**:
   - **Unity ShaderLab** (`.shader`: the HLSL blocks at their original lines, and the shader itself with its material properties)
   - **Shell** (`.sh`, `.bash`: functions, the calls between them, and sourced files)
   - **PostgreSQL and PL/pgSQL** (`.sql`: tables with their columns, views, types, functions, and the tables and functions a body uses)
+- **Markdown** (`.md`, `.markdown`) headings and **YAML** (`.yaml`, `.yml`) keys and labelled list entries are symbols too (`section`, `key`, `entry`), named by their path (`docs/plan.md::Parts > Part 3`; the document's title is left out). Their `signature_hash` covers the whole section, so a fact anchored to one drifts when that section's text changes. They are never public, which keeps them out of the startup map. Lock files (`*-lock.yaml`) are skipped.
 - Extracts structured symbols (`function`, `method`, `class`, `struct`, `interface`, `trait`, `enum`, `type`, `union`, `const`), structured parameters (`name`, `type_annotation`, `default_value`), `return_type`, `doc_summary`, normalized `signature_text`, 64-bit truncated SHA-256 `signature_hash` (`hex::encode(&Sha256::digest(&payload)[..8])`), and dependency edges (`calls`, `imports`, `uses_type`, `extends`, `implements`).
 - **Three-tier incremental sync**: `(size, mtime_ms)` fast gate → `sha256` content gate → `tree-sitter` parse only on modified files, plus probe-based cross-file relinking (`ast_links` / `ast_link_probes`) so newly added or edited exports automatically resolve callers and importers across the workspace. Stored symbol rows (`1`-based line spans and `params_json`) are validated on read so corrupt rows fail transactionally without partial writes.
 - **Always current symbols**: Every symbol call first syncs the index, which costs one `stat` per unchanged file (about 12 ms for 800 files), so long sessions see edits made by shell commands, git, or other agents. The searches themselves (`workspace_symbols`, `inspect_symbol`) run as pure in-process SQLite queries (`ast_files`, `ast_symbols`, `ast_edges`, `ast_symbols_fts`) in `ast.js`.

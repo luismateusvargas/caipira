@@ -251,7 +251,7 @@ const FILES = {
   ],
   'db/0001.sql': ['CREATE TABLE players(id bigint, name text);', ''],
   'tools/build.sh': ['stop() { exit 1; }', 'stop', ''],
-  'README.md': ['# not source', ''],
+  'README.txt': ['# not source', ''],
   '.gitignore': ['ignored/', ''],
   'ignored/skip.js': ['function skipped() {}', '']
 };
@@ -396,7 +396,7 @@ let first;
   check('no failures', first.failed === 0, first);
   const db = new Database(dbFile, { readonly: true });
   const files = db.prepare('SELECT path FROM ast_files ORDER BY path').all().map(r => r.path);
-  check('ignored/ and README.md are not indexed', !files.includes('ignored/skip.js') && !files.includes('README.md'), files);
+  check('ignored/ and README.txt are not indexed', !files.includes('ignored/skip.js') && !files.includes('README.txt'), files);
   const edge = (kind, source, target) => db.prepare(`SELECT target_path, target_symbol FROM ast_edges
     WHERE edge_kind = ? AND source_path = ? AND source_symbol IS ? AND target_symbol = ?`).get(kind, source[0], source[1], target);
   const has = (kind, source, target, targetPath) => {
@@ -550,7 +550,7 @@ console.log('\n6. single-file updates return a structured diff');
 console.log('\n7. engine failures surface as typed errors');
 {
   const failure = fn => { try { fn(); return null; } catch (error) { return error; } };
-  const unsupported = failure(() => ast.updateFileAst(ws, dbFile, 'README.md'));
+  const unsupported = failure(() => ast.updateFileAst(ws, dbFile, 'README.txt'));
   check('non-source file -> unsupported', unsupported instanceof ast.AstEngineError && unsupported.code === 'unsupported' && unsupported.exitCode === 6, unsupported && unsupported.message);
   const outside = failure(() => ast.updateFileAst(ws, dbFile, '/etc/hosts'));
   check('file outside the workspace -> invalid_argument', outside && outside.code === 'invalid_argument', outside && outside.message);

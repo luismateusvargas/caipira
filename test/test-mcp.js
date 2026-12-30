@@ -147,6 +147,34 @@ const { call, tool } = server;
   check('inspect_symbol returns signature and callers', inspected?.symbol?.signature_hash && inspected.callers.some(c => c.symbol === 'caller'), JSON.stringify(inspected));
   check('inspect_symbol exposes inputs, output, and source connections', inspected.symbol.params?.[0]?.name === 'name' &&
     'return_type' in inspected.symbol && inspected.callers.some(c => c.path === 'symbols.js') && Array.isArray(inspected.file.imports), JSON.stringify(inspected));
+  const content = async args => (await call('tools/call', { name: 'inspect_symbol', arguments: { cwd: tmp, ...args } })).result.content;
+  const [, code] = await content({ symbol: 'greet', path: 'symbols.js' });
+  check('inspect_symbol returns the code as plain text',
+    code?.text === `symbols.js:1-1\n${fs.readFileSync(path.join(tmp, 'symbols.js'), 'utf8').split('\n')[0]}`, code?.text);
+  check('source: false leaves the code out', (await content({ symbol: 'greet', source: false })).length === 1);
+
+  fs.writeFileSync(path.join(tmp, 'plan.md'), `# Plan\n\n## greet\nShort.\n\n## Long\n${'text\n'.repeat(500)}\n### Last\nEnd.\n`);
+  fs.writeFileSync(path.join(tmp, 'rules.yaml'), 'rules:\n  - id: R-1\n    statement: Be kind.\n');
+  const planned = await tool('workspace_symbols', { path_prefix: 'plan.md', cwd: tmp });
+  check('a Markdown file is outlined by its headings', planned[0]?.symbols.map(s => s.name).join('|') === 'Plan|greet|Long|Long > Last', JSON.stringify(planned));
+  const [, section] = await content({ symbol: 'plan.md::Long > Last' });
+  check('one section is read by its heading', section?.text === 'plan.md:508-509\n### Last\nEnd.', section?.text);
+  const [, long] = await content({ symbol: 'plan.md::Long' });
+  check('a long section is cut and names the missing lines', long?.text.endsWith('(cut: lines 206-509 are not shown; inspect a symbol inside it, or read those lines)'), long?.text.slice(-120));
+  const [, rule] = await content({ symbol: 'R-1' });
+  check('a YAML entry is found by its id', rule?.text === 'rules.yaml:2-3\n  - id: R-1\n    statement: Be kind.', rule?.text);
+  const [named] = await content({ symbol: 'greet' });
+  check('a plain name means the function, not a heading', JSON.parse(named.text).symbol.path === 'symbols.js', named.text);
+  const onSection = await tool('record_fact', { kind: 'decision', title: 'greet section', body: 'The plan keeps greet short.',
+    evidence_symbols: ['plan.md::greet'], cwd: tmp });
+  fs.appendFileSync(path.join(tmp, 'plan.md'), 'More.\n');
+  const elsewhere = await tool('check_drift', { ids: [onSection.id], cwd: tmp });
+  fs.writeFileSync(path.join(tmp, 'plan.md'), fs.readFileSync(path.join(tmp, 'plan.md'), 'utf8').replace('Short.', 'Longer.'));
+  const edited = await tool('check_drift', { ids: [onSection.id], cwd: tmp });
+  check('a section fact drifts only when its section changes', elsewhere.drifted.length === 0 && edited.drifted.length === 1, JSON.stringify([elsewhere, edited]));
+  fs.rmSync(path.join(tmp, 'plan.md'));
+  fs.rmSync(path.join(tmp, 'rules.yaml'));
+
   const anchored = await tool('record_fact', { kind: 'constraint', title: 'greet API', body: 'greet takes a name.',
     evidence_symbols: ['symbols.js::greet'], cwd: tmp });
   check('record_fact stores symbol evidence', anchored.evidence_symbols?.includes('symbols.js::greet'), JSON.stringify(anchored));

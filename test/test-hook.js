@@ -44,6 +44,9 @@ check('does not advertise Madar', !ctx.includes('Madar'));
 // The write half of the contract. Nothing used to name these, so memory only
 // grew when the user asked for it — a fact the agent is never told to record
 // is a fact the next session pays to re-derive.
+check('names every tool with its moment', ['record_fact', 'search_facts', 'update_fact', 'retro', 'check_drift', 'list_workspaces',
+  'workspace_symbols', 'inspect_symbol', 'search', 'get_observations', 'list_sessions', 'timeline']
+  .every(name => new RegExp(`\\b${name}\\b`).test(ctx)));
 check('instructs record_fact', ctx.includes('record_fact'));
 check('instructs update_fact', ctx.includes('update_fact'));
 // The read half: an unflagged fact must not send the agent back to the files.
@@ -54,7 +57,7 @@ check('adds standing facts', ctx.includes('Caipira standing facts'));
 check('adds the workspace symbol map', /^Workspace symbols:$/m.test(ctx) &&
   /^- \S+::\S+ \(\w+ L\d+-\d+\)$/m.test(ctx), ctx.slice(-300));
 check('explains the session-start symbol map', ctx.includes('path::qualified_name (kind Lstart-end)') &&
-  /workspace_symbols only to search for private symbols/.test(ctx));
+  /Private symbols, document sections .* workspace_symbols/.test(ctx));
 
 console.log('\n2. Claude Code — UserPromptSubmit recalls on a relevant prompt');
 r = run('claude-code', 'UserPromptSubmit', {

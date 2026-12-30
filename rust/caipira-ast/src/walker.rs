@@ -354,7 +354,7 @@ mod tests {
         let dir = fixture(&[
             ("src/a.ts", "export const a = 1;"),
             ("src/b.py", "x = 1"),
-            ("README.md", "# no"),
+            ("README.txt", "# no"),
             ("build/out.js", "ignored"),
             ("node_modules/pkg/index.js", "skipped"),
             (".hidden/x.rs", "fn x() {}"),

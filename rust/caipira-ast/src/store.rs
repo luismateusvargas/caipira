@@ -981,7 +981,7 @@ mod tests {
         ),
         ("b.py", "def gamma(n: int) -> int:\n    return n\n"),
         ("c.rs", "pub fn delta() -> bool { true }\n"),
-        ("notes.md", "not indexed"),
+        ("notes.txt", "not indexed"),
     ];
 
     #[test]
@@ -1138,7 +1138,7 @@ mod tests {
         );
 
         assert!(matches!(
-            update_single_file(&mut fixture.conn, &root, "notes.md"),
+            update_single_file(&mut fixture.conn, &root, "notes.txt"),
             Err(AstError::Unsupported(_))
         ));
         assert!(matches!(

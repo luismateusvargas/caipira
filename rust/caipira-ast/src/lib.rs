@@ -2,11 +2,13 @@
 //!
 //! Parses JavaScript, TypeScript, JSX/TSX, Vue single-file components,
 //! Python, Rust, Go, C/C++, C#, HLSL, Unity ShaderLab, shell scripts, and
-//! PostgreSQL with tree-sitter into symbol signatures and graph edges, and keeps a workspace's `ast_*` tables in step with the files
-//! on disk through a three-tier gate: `(size, mtime)` first, `sha256`
+//! PostgreSQL with tree-sitter into symbol signatures and graph edges, reads
+//! Markdown headings and YAML keys as symbols too, and keeps a workspace's
+//! `ast_*` tables in step with the files on disk through a three-tier gate: `(size, mtime)` first, `sha256`
 //! second, and a tree-sitter parse only for files whose content changed.
 
 mod diff;
+mod document;
 mod error;
 mod parser;
 mod resolve;

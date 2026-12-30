@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tree_sitter::Node;
 
+use crate::document;
 use crate::error::AstError;
 use crate::resolve::{ImportRequest, Probes, Resolver};
 use crate::shaderlab;
@@ -53,6 +54,8 @@ pub enum Language {
     ShaderLab,
     Shell,
     Sql,
+    Markdown,
+    Yaml,
 }
 
 impl Language {
@@ -78,6 +81,9 @@ impl Language {
             "shader" => Self::ShaderLab,
             "sh" | "bash" => Self::Shell,
             "sql" => Self::Sql,
+            "md" | "markdown" => Self::Markdown,
+            // Lock files (pnpm-lock.yaml) are generated: thousands of keys nobody looks up.
+            "yaml" | "yml" if !file_name.contains("-lock.") => Self::Yaml,
             _ => return None,
         };
         Some(language)
@@ -100,6 +106,8 @@ impl Language {
             Self::ShaderLab => "shaderlab",
             Self::Shell => "shell",
             Self::Sql => "sql",
+            Self::Markdown => "markdown",
+            Self::Yaml => "yaml",
         }
     }
 
@@ -116,7 +124,7 @@ impl Language {
             Self::Hlsl | Self::ShaderLab => tree_sitter_hlsl::LANGUAGE_HLSL,
             Self::Shell => tree_sitter_bash::LANGUAGE,
             Self::Sql => tree_sitter_postgres::LANGUAGE,
-            Self::Vue => return None,
+            Self::Vue | Self::Markdown | Self::Yaml => return None,
         };
         Some(grammar.into())
     }
@@ -134,6 +142,7 @@ impl Language {
             Self::CSharp => Family::CSharp,
             Self::Shell => Family::Shell,
             Self::Sql => Family::Sql,
+            Self::Markdown | Self::Yaml => Family::Document,
         }
     }
 }
@@ -149,13 +158,21 @@ pub(crate) enum Family {
     CSharp,
     Shell,
     Sql,
+    /// Read by `document`, not by a grammar.
+    Document,
 }
 
 impl Family {
     fn separator(self) -> &'static str {
         match self {
             Self::Rust | Self::Cpp => "::",
-            Self::Script | Self::Python | Self::Go | Self::CSharp | Self::Shell | Self::Sql => ".",
+            Self::Script
+            | Self::Python
+            | Self::Go
+            | Self::CSharp
+            | Self::Shell
+            | Self::Sql
+            | Self::Document => ".",
         }
     }
 }
@@ -193,7 +210,7 @@ pub struct SymbolSignature {
     pub name: String,
     /// The name qualified by enclosing namespaces and types (`MemoryStore.addObservation`).
     pub qualified_name: String,
-    /// Normalized kind: function, method, class, struct, enum, interface, trait, type, const, variable, namespace, module, macro, static, union.
+    /// Normalized kind: function, method, class, struct, enum, interface, trait, type, const, variable, namespace, module, macro, static, union, section, key, entry.
     pub kind: String,
     /// Whether the symbol is part of the file's public surface.
     pub is_public: bool,
@@ -344,6 +361,15 @@ pub(crate) fn parse_unlinked(
 ) -> Result<(AstSnapshot, LinkState), AstError> {
     let language =
         Language::from_path(rel_path).ok_or_else(|| AstError::Unsupported(rel_path.to_string()))?;
+    if let Some(symbols) = document::symbols(language, source) {
+        let snapshot = AstSnapshot {
+            path: rel_path.to_string(),
+            language,
+            symbols,
+            edges: Vec::new(),
+        };
+        return Ok((snapshot, LinkState::default()));
+    }
     let (grammar_language, text) = match language {
         Language::Vue => {
             let view = vue::script_view(source);
@@ -382,6 +408,7 @@ pub(crate) fn parse_unlinked(
         Family::CSharp => csharp::extract(&mut ctx, root),
         Family::Shell => shell::extract(&mut ctx, root),
         Family::Sql => sql::extract(&mut ctx, root),
+        Family::Document => {}
     }
     let (mut symbols, state) = ctx.finish();
     if language == Language::ShaderLab {
@@ -786,7 +813,12 @@ impl<'t> Ctx<'t> {
             Family::Python => PYTHON.contains(&name),
             Family::Go => GO.contains(&name),
             Family::Rust => name == "Self",
-            Family::Script | Family::Cpp | Family::CSharp | Family::Shell | Family::Sql => false,
+            Family::Script
+            | Family::Cpp
+            | Family::CSharp
+            | Family::Shell
+            | Family::Sql
+            | Family::Document => false,
         }
     }
 
@@ -938,6 +970,7 @@ impl<'t> Ctx<'t> {
                 paragraph_of(&trailing_run(comments, |c| c.starts_with('#')))
             }
             Family::Sql => paragraph_of(&trailing_run(comments, |c| c.starts_with("--"))),
+            Family::Document => None,
             Family::CSharp => {
                 let text = paragraph_of(&trailing_run(comments, |c| is_slash(c)))?;
                 // `<param>` and `<returns>` follow the summary.
@@ -1255,6 +1288,7 @@ fn normalize_callee(text: &str, family: Family, receiver: Option<&str>) -> Optio
         Family::CSharp => vec!["this.", "base."],
         Family::Shell | Family::Sql => vec![],
         Family::Go => receiver_prefix.iter().map(String::as_str).collect(),
+        Family::Document => Vec::new(),
     };
     if family == Family::CSharp {
         target = target.trim_start_matches(['.', '?']).to_string();
@@ -1450,6 +1484,9 @@ mod tests {
             "a.hh",
             "a.hpp",
             "a.hxx",
+            "a.md",
+            "a.yml",
+            "pnpm-lock.yaml",
             "a.txt",
             "dir.d/Makefile",
         ];
@@ -1477,6 +1514,9 @@ mod tests {
             Some("cpp"),
             Some("cpp"),
             Some("cpp"),
+            Some("markdown"),
+            Some("yaml"),
+            None,
             None,
             None,
         ];

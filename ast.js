@@ -27,6 +27,9 @@ const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 500;
 const MAX_TEXT = 500;
 const SYNC_FAILURE_SAMPLES = 3;
+// Codex cuts the middle out of long tool results, so a big symbol is cut here, where the cut can be named.
+const MAX_SOURCE_LINES = 200;
+const MAX_SOURCE_CHARS = 9000;
 
 const ENGINE_CODES = new Set(['invalid_argument', 'unsupported', 'io', 'database', 'parse']);
 const UPDATE_STATUSES = new Set(['added', 'updated', 'unchanged', 'removed', 'ignored']);
@@ -380,7 +383,9 @@ function queryWorkspaceSymbols(dbFile, filters = {}) {
   });
 }
 
-const SOURCE_EXTENSION = /\.(?:[cm]?[jt]sx?|vue|pyi?|rs|go|c|cc|cpp|cxx|h|hh|hpp|hxx|cs|hlsli?|cginc|compute|shader|sh|bash|sql)$/i;
+const SOURCE_EXTENSION = /\.(?:[cm]?[jt]sx?|vue|pyi?|rs|go|c|cc|cpp|cxx|h|hh|hpp|hxx|cs|hlsli?|cginc|compute|shader|sh|bash|sql|md|markdown|ya?ml)$/i;
+// What the parser calls Markdown headings and YAML keys and entries.
+const DOCUMENT_KINDS = ['section', 'key', 'entry'];
 
 // Selectors: a symbol id; "path::qualified.name"; "path:line" for the
 // innermost symbol enclosing that line; a bare qualified or simple name; or
@@ -418,7 +423,7 @@ function findSymbols(db, selector) {
       .all(text.slice(0, split), text.slice(split + 2));
   }
   return db.prepare(`${select} WHERE s.qualified_name = @t OR s.name = @t
-                     ORDER BY (s.qualified_name = @t) DESC, s.is_public DESC, s.path, s.start_line LIMIT 50`)
+                     ORDER BY s.kind IN (${DOCUMENT_KINDS.map(k => `'${k}'`).join(', ')}), (s.qualified_name = @t) DESC, s.is_public DESC, s.path, s.start_line LIMIT 50`)
     .all({ t: text });
 }
 
@@ -527,6 +532,35 @@ function inspectSymbol(dbFile, selector, opts = {}) {
 }
 
 /**
+ * A symbol's own lines, as they are on disk now.
+ * @param {string} workspaceRoot Absolute workspace root.
+ * @param {{path: string, start_line: number, end_line: number}} symbol From an index synced just now.
+ * @returns {string|null} "path:first-last" and the lines, cut at MAX_SOURCE_LINES or
+ *   MAX_SOURCE_CHARS with a note naming the lines left to read; null when the file cannot be read.
+ */
+function symbolSource(workspaceRoot, symbol) {
+  let lines;
+  try {
+    lines = fs.readFileSync(path.join(workspaceRoot, symbol.path), 'utf8').split(/\r?\n/);
+  } catch (error) {
+    journal('read source', error);
+    return null;
+  }
+  const last = Math.min(lines.length, symbol.end_line);
+  const kept = [];
+  let size = 0;
+  for (const line of lines.slice(symbol.start_line - 1, Math.min(last, symbol.start_line - 1 + MAX_SOURCE_LINES))) {
+    size += line.length + 1;
+    if (size > MAX_SOURCE_CHARS) break;
+    kept.push(line);
+  }
+  const end = symbol.start_line + kept.length - 1;
+  const rest = end < last
+    ? `\n(cut: lines ${end + 1}-${last} are not shown; inspect a symbol inside it, or read those lines)` : '';
+  return `${symbol.path}:${symbol.start_line}-${Math.max(end, symbol.start_line)}\n${kept.join('\n')}${rest}`;
+}
+
+/**
  * One file's symbols and import edges in both directions.
  * @param {string|object} dbFile Database path or open better-sqlite3 handle.
  * @param {string} relPath Workspace-relative file path.
@@ -562,5 +596,7 @@ module.exports = {
   parseFileAst,
   queryWorkspaceSymbols,
   inspectSymbol,
+  symbolSource,
+  DOCUMENT_KINDS,
   fileEdges
 };

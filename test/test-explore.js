@@ -99,7 +99,7 @@ const FILES = {
     '}',
     ''
   ],
-  'docs/notes.md': ['# Notes', '', 'Users are kept in memory.', '']
+  'docs/notes.txt': ['# Notes', '', 'Users are kept in memory.', '']
 };
 
 const WS = tempDir('explore-ws-');
@@ -121,7 +121,7 @@ syncWorkspaceAst(workspace.root, workspace.dbFile);
   const db = openWorkspaceDb(workspace.dbFile);
   const store = new FactStore(db, { machine: machineId(), agent: 'test', root: workspace.root });
   const old = store.record({ kind: 'decision', title: 'Users are stored in arrays', body: 'A plain array holds users.', evidence: [path.join(WS, 'src/store.ts')] });
-  store.record({ kind: 'decision', title: 'Users live in UserStore', body: 'UserStore owns the user array.', supersedes: old, evidence: [path.join(WS, 'docs/notes.md')] });
+  store.record({ kind: 'decision', title: 'Users live in UserStore', body: 'UserStore owns the user array.', supersedes: old, evidence: [path.join(WS, 'docs/notes.txt')] });
   store.record({ kind: 'gotcha', title: 'createUser never notifies', body: 'notify defaults to false.', evidence: [path.join(WS, 'src/api.ts')] });
   db.prepare("INSERT INTO sessions (id, ide, cwd, started_at, summary) VALUES ('sess-1', 'claude-code', ?, ?, 'Tools: Edit (1 calls)')")
     .run(WS, Date.now());
@@ -232,7 +232,7 @@ async function main() {
     check('extends: subclass -> class', edge('extends', `symbol:${symbolId('AdminStore')}`, `symbol:${symbolId('UserStore')}`));
     check('supersedes: new fact -> old fact', edge('supersedes', 'fact:2', 'fact:1'));
     check('evidences: fact -> file, including an unindexed one', edge('evidences', 'fact:3', 'file:src/api.ts')
-      && edge('evidences', 'fact:2', 'file:docs/notes.md') && node('file:docs/notes.md')?.indexed === false);
+      && edge('evidences', 'fact:2', 'file:docs/notes.txt') && node('file:docs/notes.txt')?.indexed === false);
     check('touched: session -> file and symbol', edge('touched', 'session:sess-1', 'file:src/api.ts') && edge('touched', 'session:sess-1', `symbol:${createUser}`));
     check('callers counted on the callee', node(`symbol:${addUser}`)?.callers === 1, node(`symbol:${addUser}`));
     check('superseded fact present, revoked facts absent', node('fact:1')?.state === 'superseded');
@@ -320,8 +320,8 @@ async function main() {
     check('attached to the symbol in the inspector', r.json.facts.some(f => f.fact_id === anchored.id && f.evidence_status === 'current'), r.json.facts);
     r = await get(`/api/symbol/${createUser}`);
     check('facts anchored to the symbol\'s file are attached too', r.json.facts.some(f => f.fact_id === 3 && f.evidence_status === 'file'), r.json.facts);
-    r = await send('POST', '/api/facts', { kind: 'gotcha', title: 'Notes are prose', body: 'docs/notes.md is not indexed.', evidenceFiles: ['docs/notes.md'] });
-    check('a file-anchored fact', r.status === 201 && r.json.fact.evidence[0].path === 'docs/notes.md' && r.json.fact.evidence[0].indexed === false, r.text);
+    r = await send('POST', '/api/facts', { kind: 'gotcha', title: 'Notes are prose', body: 'docs/notes.txt is not indexed.', evidenceFiles: ['docs/notes.txt'] });
+    check('a file-anchored fact', r.status === 201 && r.json.fact.evidence[0].path === 'docs/notes.txt' && r.json.fact.evidence[0].indexed === false, r.text);
     const noteFact = r.json.fact.id;
     r = await send('POST', '/api/facts', { kind: 'rumour', title: 'x', body: 'y' });
     check('unknown kind is 400', r.status === 400, r.text);
@@ -337,7 +337,7 @@ async function main() {
     const successor = r.json && r.json.fact;
     check('supersede records a successor that inherits evidence', r.status === 201 && successor.supersedes === noteFact
       && r.json.superseded.state === 'superseded' && r.json.superseded.supersededBy === successor.id
-      && successor.evidence.some(e => e.path === 'docs/notes.md'), r.text);
+      && successor.evidence.some(e => e.path === 'docs/notes.txt'), r.text);
     r = await send('PATCH', `/api/facts/${noteFact}`, { action: 'reaffirm' });
     check('a superseded fact cannot be reaffirmed', r.status === 409 && r.json.error.code === 'fact_closed', r.text);
     r = await send('PATCH', `/api/facts/${successor.id}`, { action: 'archive' });

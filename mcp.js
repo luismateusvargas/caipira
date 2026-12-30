@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // caipira/mcp.js — stdio MCP server with embedding-powered search
 // Loads @xenova/transformers lazily. Backfills embeddings on idle.
-// Tools: search, get_observations, list_sessions, timeline
+// Tools: see tools/list below
 
 const path = require('path');
 const os = require('os');
@@ -10,13 +10,13 @@ const { logError } = require('./errors');
 const { version } = require('./package.json');
 
 let MemoryStore, redactPrivate, ensureWorkspace, openWorkspaceDb, machineId, listWorkspaces, canonicalKey;
-let FactStore, searchWorkspaces, syncWorkspaceAst, updateFileAst, queryWorkspaceSymbols, inspectSymbol;
+let FactStore, searchWorkspaces, syncWorkspaceAst, updateFileAst, queryWorkspaceSymbols, inspectSymbol, symbolSource;
 let moduleFailure = null;
 try {
   ({ MemoryStore, redactPrivate } = require('./store'));
   ({ ensureWorkspace, openWorkspaceDb, machineId, listWorkspaces, canonicalKey } = require('./workspace'));
   ({ FactStore, searchWorkspaces } = require('./facts'));
-  ({ syncWorkspaceAst, updateFileAst, queryWorkspaceSymbols, inspectSymbol } = require('./ast'));
+  ({ syncWorkspaceAst, updateFileAst, queryWorkspaceSymbols, inspectSymbol, symbolSource } = require('./ast'));
   // Force the lazy native binding load inside this guarded startup boundary.
   const Database = require('better-sqlite3');
   new Database(':memory:').close();
@@ -343,7 +343,7 @@ async function handle(msg) {
         protocolVersion: '2024-11-05',
         capabilities: { tools: {} },
         serverInfo: { name: 'caipira', version },
-        instructions: 'Caipira provides local cross-session memory search, observations and session timelines; durable facts (record_fact, search_facts, update_fact); drift detection (check_drift); lessons that should improve a skill or script (retro); and AST symbol tools (workspace_symbols, inspect_symbol).'
+        instructions: 'Caipira is the memory and map of this workspace, shared by all agents. Before a task or question: search_facts. To find code or a document section: workspace_symbols, then inspect_symbol, which returns its source, callers and facts. When something is settled: record_fact; when a fact is wrong: update_fact. After a pull or large edit: check_drift. At the end: retro. History of earlier sessions: search, get_observations, list_sessions, timeline. Other projects: list_workspaces.'
       });
       break;
 
@@ -355,7 +355,7 @@ async function handle(msg) {
         tools: [
           {
             name: 'search',
-            description: 'Search caipira memory across sessions using hybrid FTS5 + embedding search. Multi-word queries require ALL terms (AND logic); falls back to substring OR search if FTS5 returns nothing. For broad recall, use single keywords. Returns relevant observations with snippets and scores.',
+            description: 'Search what happened in earlier sessions of every agent here: prompts, tool calls, final messages. Use it when search_facts has no answer, e.g. "was this tried before", "what did the last session finish", "when did this break". Returns snippets with ids; pass the useful ids to get_observations for the full text. All words must match, so give 1-3 keywords.',
             inputSchema: {
               type: 'object',
               properties: {
@@ -368,7 +368,7 @@ async function handle(msg) {
           },
           {
             name: 'get_observations',
-            description: 'Retrieve specific observations by their IDs, optionally expanding compressed content.',
+            description: 'The full text of observations found by search or timeline, by id. Use it when a snippet looks relevant but is cut. expand=true turns the stored abbreviations back into plain words.',
             inputSchema: {
               type: 'object',
               properties: {
@@ -381,7 +381,7 @@ async function handle(msg) {
           },
           {
             name: 'list_sessions',
-            description: 'List recent sessions with their metadata.',
+            description: 'The most recent sessions here, with client, start time and a summary of the tools, files and symbols each touched. Use it to see who worked last and to get the session id that timeline needs.',
             inputSchema: {
               type: 'object',
               properties: {
@@ -392,7 +392,7 @@ async function handle(msg) {
           },
           {
             name: 'timeline',
-            description: 'Get timeline of observations for a session.',
+            description: 'What one session did, step by step. Use it to continue interrupted work or to find where a session went wrong. The session id comes from list_sessions or a search result.',
             inputSchema: {
               type: 'object',
               properties: {
@@ -405,7 +405,7 @@ async function handle(msg) {
           },
           {
             name: 'record_fact',
-            description: 'Record a durable fact about this workspace: a decision, constraint, preference, status, or gotcha. Use this whenever something is settled that a future session would otherwise have to re-derive by re-reading files. List the files the fact came from in `evidence` — caipira fingerprints them, so a later session can trust the fact without opening them, and is told to re-read exactly the ones that changed. Body is stored verbatim.',
+            description: 'Record a durable fact about this workspace the moment it is settled, without being asked: the cause of an error that took more than one try; a command, order or setting that must be a certain way; a choice between options and why; something the user corrected or prefers; where unfinished work stands. Test: would the next agent lose time without it? Skip what the code, git log or an existing fact already says; if search_facts shows one that covers it, use update_fact. If a skill, instruction or script should change so it cannot happen again, name that in `improves`. For a fact about one function or one document section, prefer `evidence_symbols` to `evidence`, so other edits in that file do not flag it. List the files the fact came from in `evidence` — caipira fingerprints them, so a later session can trust the fact without opening them, and is told to re-read exactly the ones that changed. Body is stored verbatim.',
             inputSchema: {
               type: 'object',
               properties: {
@@ -419,7 +419,7 @@ async function handle(msg) {
                   start_line: { type: 'integer', minimum: 1 }, end_line: { type: 'integer', minimum: 1 }
                 }, required: ['path', 'start_line', 'end_line'] },
                 description: 'Inclusive source line ranges linked to a fact' },
-                evidence_symbols: { type: 'array', items: { type: 'string' }, description: 'Workspace-relative path::qualified_name or path:line selectors' },
+                evidence_symbols: { type: 'array', items: { type: 'string' }, description: 'Workspace-relative path::qualified_name or path:line, e.g. "src/store.ts::UserStore.add" or "docs/plan.md::Parts > Part 3"' },
                 scope: { type: 'string', description: 'Optional sub-path this fact applies to' },
                 confidence: { type: 'number', description: '0..1, default 1.0' },
                 ttl_days: { type: 'number', description: 'Re-verify after this many days. Defaults to 14 for status, none otherwise.' },
@@ -452,7 +452,7 @@ async function handle(msg) {
           },
           {
             name: 'update_fact',
-            description: 'Revise a fact in place, or change its state. Use state=revoked when a fact is no longer true and nothing replaces it; use record_fact with `supersedes` when something does.',
+            description: 'Correct or reaffirm a fact. When what you see contradicts a fact, correct it at once. When a fact is flagged NEEDS REVIEW and you have checked that it still holds, set state=active. When a lesson from retro has been worked in, set improved=true. Use state=revoked when a fact is no longer true and nothing replaces it; use record_fact with `supersedes` when something does.',
             inputSchema: {
               type: 'object',
               properties: {
@@ -475,12 +475,12 @@ async function handle(msg) {
           },
           {
             name: 'retro',
-            description: 'List the open lessons of this workspace, grouped by the skill, script or command each should improve, with their linked files and symbols. For each one, edit the target so the mistake cannot repeat, then call update_fact with improved=true; revoke a lesson that proves wrong.',
+            description: 'Use at the end of a task or plan, before a handoff: list the open lessons of this workspace, grouped by the skill, script or command each should improve, with their linked files and symbols. For each one, edit the target so the mistake cannot repeat, then call update_fact with improved=true; revoke a lesson that proves wrong.',
             inputSchema: { type: 'object', properties: { cwd: { type: 'string', description: 'Workspace path (defaults to the server working directory)' } } }
           },
           {
             name: 'check_drift',
-            description: 'Re-verify facts against their evidence files and report which have drifted. Returns the specific files that changed — read those, not the whole workspace. This is the cheap way to find out what you actually need to look at.',
+            description: 'Use after a pull, merge or large edit, and before relying on facts for something important: re-verify facts against their evidence files and report which have drifted. Returns the specific files that changed — read those, not the whole workspace. This is the cheap way to find out what you actually need to look at.',
             inputSchema: {
               type: 'object',
               properties: {
@@ -491,10 +491,10 @@ async function handle(msg) {
           },
           {
             name: 'workspace_symbols',
-            description: 'Find where code is defined, instead of grepping or opening files. Two uses: query = part of a function, type or method name finds its definitions anywhere; path_prefix = one file outlines that file. Results are grouped by file; each symbol has its id, line range, signature and first doc words. Then read only those lines, or pass the id to inspect_symbol for callers. The index is brought up to date at every call, so results include edits made a moment ago. Covers JavaScript, TypeScript, Vue, Python, Rust, Go, C, C++, C#, HLSL, ShaderLab, shell and PostgreSQL. For text inside function bodies, use grep.',
+            description: 'Find where code is defined, instead of grepping or opening files. Two uses: query = part of a function, type or method name finds its definitions anywhere; path_prefix = one file outlines that file. Results are grouped by file; each symbol has its id, line range, signature and first doc words. Then pass the id to inspect_symbol for the code and callers. Markdown headings (kind section), YAML keys (key) and list entries with an id or name (entry) are symbols too: outline a plan or spec with path_prefix and read only the section you need. The index is brought up to date at every call, so results include edits made a moment ago. Covers JavaScript, TypeScript, Vue, Python, Rust, Go, C, C++, C#, HLSL, ShaderLab, shell, PostgreSQL, Markdown and YAML. For text inside function bodies or paragraphs, use grep.',
             inputSchema: { type: 'object', properties: {
               query: { type: 'string', description: 'A name or part of one, e.g. "addUser"; words from the signature or doc comment also match' },
-              kind: { type: 'string', description: 'Only this kind: function, method, class, struct, interface, trait, enum, type, union, const or variable' },
+              kind: { type: 'string', description: 'Only this kind: function, method, class, struct, interface, trait, enum, type, union, const, variable, section, key or entry' },
               path_prefix: { type: 'string', description: 'Workspace-relative folder or file, e.g. "src/store.ts"' },
               public_only: { type: 'boolean', description: 'Leave out private symbols (default false)' },
               limit: { type: 'integer', minimum: 0, maximum: 500, description: 'Most symbols to return (default 50)' },
@@ -503,16 +503,17 @@ async function handle(msg) {
           },
           {
             name: 'inspect_symbol',
-            description: 'Everything around one symbol without opening files: signature and parameters, who calls it (check this before you change it), what it calls, the types it uses and is used by, inheritance, its file imports, and the facts recorded about it. callers with resolved=false match by name only and may belong to another symbol of that name. Empty lists are left out. It does not return the body: read the given line range for that.',
+            description: 'One symbol, complete, instead of opening its file: its source code (or the text of a document section), signature and parameters, who calls it (check this before you change it), what it calls, the types it uses and is used by, inheritance, its file imports, and the facts recorded about it. callers with resolved=false match by name only and may belong to another symbol of that name. Empty lists are left out. The source comes last, as "path:first-last" and the lines as they are on disk now; a long one is cut and says which lines are missing. For a large class or document, inspect the member or subsection instead.',
             inputSchema: { type: 'object', properties: {
               symbol: { oneOf: [{ type: 'string' }, { type: 'integer' }], description: 'Id from workspace_symbols, "Type.method", a plain name, "path/file.cs::Type.method", or "path/file.cs:120" for the symbol around that line' },
               path: { type: 'string', description: 'Workspace-relative file, to choose between symbols of the same name' },
+              source: { type: 'boolean', description: 'false leaves the code out, when only callers or facts are needed (default true)' },
               cwd: { type: 'string', description: 'Workspace path (defaults to the server working directory)' }
             }, required: ['symbol'] }
           },
           {
             name: 'list_workspaces',
-            description: 'List known workspaces and the database file each one uses.',
+            description: 'Every project Caipira knows, with its root path. Use it to get the cwd for asking another project\'s memory or symbols; pass that cwd to any other tool.',
             inputSchema: { type: 'object', properties: {} }
           }
         ]
@@ -566,8 +567,9 @@ function invalidArguments(name, args) {
       return null;
     case 'inspect_symbol':
       return (nonEmptyString(args.symbol) || Number.isInteger(args.symbol)) &&
-        (args.path === undefined || nonEmptyString(args.path))
-        ? null : 'symbol must be a name or integer id; path must be a non-empty string';
+        (args.path === undefined || nonEmptyString(args.path)) &&
+        (args.source === undefined || typeof args.source === 'boolean')
+        ? null : 'symbol must be a name or integer id; path must be a non-empty string; source must be boolean';
     case 'workspace_symbols':
       for (const field of ['query', 'kind', 'path_prefix']) {
         if (args[field] !== undefined && typeof args[field] !== 'string') return `${field} must be a string`;
@@ -739,7 +741,10 @@ async function handleToolCall(id, params) {
         if (!detail) throw new Error('no such symbol; an id changes when its file is edited, so look the name up again');
         const output = Object.fromEntries(Object.entries(detail)
           .filter(([, value]) => !Array.isArray(value) || value.length));
-        result = { content: [{ type: 'text', text: JSON.stringify(output) }] };
+        const source = args.source === false ? null : symbolSource(workspace.root, detail.symbol);
+        // Plain text of its own: inside the JSON every quote and newline would be escaped.
+        result = { content: [{ type: 'text', text: JSON.stringify(output) },
+          ...(source ? [{ type: 'text', text: source }] : [])] };
         break;
       }
       case 'list_workspaces': {

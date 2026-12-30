@@ -69,30 +69,26 @@ const EVENT_ALIASES = new Map([
 ]);
 
 const CAIPIRA_STARTUP_INSTRUCTION = [
-  'Caipira is the shared local-first cross-agent memory for Codex, Claude Code, and Antigravity.',
-  'For prior work, project decisions, investigations, unfinished tasks, recurring bugs, or any cross-session context, call the Caipira MCP search tool first with focused terms.',
-  'Use list_sessions, timeline, and get_observations only to refine the relevant results.',
-  'Do not rely on Antigravity local brain/history as a substitute for Caipira cross-agent context.',
-  'Caipira is already configured with its bundled Node 22 runtime; never try to launch it with the system Node 24.',
+  'Caipira is the shared local-first cross-agent memory for Codex, Claude Code, and Antigravity, and the map of this workspace. If your client defers its tools, load them now. When to call which:',
+  '- New task, question about the project, or unfamiliar error: search_facts with 1-3 keywords, before reading files. scope="all" also asks other projects; list_workspaces gives their paths for cwd.',
+  '- No fact covers it, or work was interrupted: search for what earlier sessions did, get_observations for the full text of a hit; list_sessions, then timeline, to follow one session. Client-local history (such as Antigravity\'s brain) does not replace this.',
+  '- Find code or a document section: workspace_symbols with part of a name, or path_prefix = one file for its outline. Markdown headings and YAML keys are symbols too, so read one section of a plan or spec, not the whole file.',
+  '- Read or change a symbol: inspect_symbol returns its source, callers and facts.',
+  // Nothing previously told any agent WHEN to write, so the knowledge layer
+  // only grew when the user asked for it.
+  '- Something settled: record_fact at that moment, unasked. Triggers: an error that took more than one try, a rule or order that must hold, a choice and its reason, a correction or preference from the user, the state of unfinished work. Give evidence files, or evidence_symbols for one function or section; name in improves the skill or script the lesson should change.',
+  '- A fact is wrong, outdated or flagged but still true: update_fact (correct, revoke or reaffirm); if another replaces it, record_fact with supersedes.',
+  '- After a pull, merge or large edit: check_drift.',
+  '- Before your final answer: record what you had to work out and would be lost with this session; at the end of a plan, retro.',
   // Facts fingerprint the files they came from, so "is this still true" is
   // already answered mechanically. Without this, the agent re-reads and
   // re-verifies what memory just told it, and the memory earns nothing.
-  'An injected fact is a settled answer, not a hint: act on it directly.',
-  'Do not re-read files, re-run checks, or confirm a tool exists just to reconfirm something a fact already states — caipira fingerprints each fact\'s evidence, so an unflagged fact is verified by construction.',
-  'Re-derive only what is flagged NEEDS REVIEW, what no fact covers, or what the user contradicts.',
-  // Nothing previously told any agent to WRITE, so the knowledge layer only
-  // grew when the user asked for it.
-  'Recording is your job, not the user\'s: call record_fact whenever something becomes settled that a future session would otherwise re-derive — a decision made, a constraint discovered, a preference stated, a gotcha hit, or the status of ongoing work — with the files it came from in evidence.',
-  'For a fact about a specific function or type, include evidence_symbols so unrelated edits in that file leave the fact verified.',
-  'Call update_fact when you find a recorded fact is wrong, outdated, or contradicted by what you just saw; revoke it if nothing replaces it, and record a replacement with supersedes if something does.',
-  'Do not end a session leaving something you had to work out sitting only in the transcript.'
-].join(' ');
+  'An unflagged fact is a settled answer, verified by its evidence\'s fingerprints: act on it, and do not re-read files or re-run checks to reconfirm it. Re-derive only what is flagged NEEDS REVIEW, what no fact covers, or what the user contradicts.',
+  'Caipira runs on its own bundled Node 22; never launch it with the system Node.'
+].join('\n');
 
-const AST_STARTUP_INSTRUCTION = [
-  'The workspace\'s public symbol map is provided once at session start as `path::qualified_name (kind Lstart-end)` lines: use those line spans for direct ranged reads and pass the entries to inspect_symbol for signatures, callers, and type connections.',
-  'Use workspace_symbols only to search for private symbols or entries the map omitted.',
-  'Inspect cited source before editing.'
-].join(' ');
+const AST_STARTUP_INSTRUCTION =
+  'The public symbol map below is given once per session, as `path::qualified_name (kind Lstart-end)` lines; pass an entry to inspect_symbol. Private symbols, document sections and entries the map omitted are found with workspace_symbols.';
 
 function readArgument(name, fallback) {
   const index = process.argv.indexOf(name);
