@@ -228,11 +228,34 @@ const FILES = {
     '}',
     ''
   ],
+  'cs/Motor.cs': [
+    'namespace App {',
+    '/// <summary>Moves a body.</summary>',
+    'public class Motor : IMover {',
+    '  public bool Step(in Vector3 way, int count = 1) => Ground.Check(way);',
+    '}',
+    '}',
+    ''
+  ],
+  'cs/Ground.cs': ['public static class Ground { public static bool Check(Vector3 at) { return true; } }', ''],
+  'cs/Wave.shader': [
+    'Shader "App/Wave"',
+    '{',
+    '  SubShader { Pass {',
+    '    HLSLPROGRAM',
+    '    float Wave(float t) { return sin(t); }',
+    '    ENDHLSL',
+    '  } }',
+    '}',
+    ''
+  ],
+  'db/0001.sql': ['CREATE TABLE players(id bigint, name text);', ''],
+  'tools/build.sh': ['stop() { exit 1; }', 'stop', ''],
   'README.md': ['# not source', ''],
   '.gitignore': ['ignored/', ''],
   'ignored/skip.js': ['function skipped() {}', '']
 };
-const SOURCE_COUNT = 13;
+const SOURCE_COUNT = 18;
 
 const ws = tempDir('caipira-ast-ws-');
 const text = rel => FILES[rel].join('\n');
@@ -343,6 +366,15 @@ console.log('\n1. every language family parses with params, returns, docs and li
   checkSymbol('C++ out-of-line method', sym(parsed('cpp/store.cpp'), 'app::RowStore::size'), {
     kind: 'method', start_line: 5, end_line: 7, return_type: 'int', doc_summary: 'Counts rows.'
   });
+  checkSymbol('C# method', sym(parsed('cs/Motor.cs'), 'Motor.Step'), {
+    kind: 'method', is_public: true, start_line: 4, end_line: 4, return_type: 'bool',
+    params: [param('way', 'in Vector3'), param('count', 'int', '1')]
+  });
+  checkSymbol('ShaderLab function on its file line', sym(parsed('cs/Wave.shader'), 'Wave'), { kind: 'function', start_line: 5 });
+  checkSymbol('SQL table', sym(parsed('db/0001.sql'), 'players'), {
+    kind: 'struct', params: [param('id', 'bigint'), param('name', 'text')]
+  });
+  checkSymbol('shell function', sym(parsed('tools/build.sh'), 'stop'), { kind: 'function', start_line: 1 });
 }
 
 console.log('\n2. Vue symbols report .vue file line numbers');

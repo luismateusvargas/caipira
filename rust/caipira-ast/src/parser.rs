@@ -19,13 +19,17 @@ use tree_sitter::Node;
 
 use crate::error::AstError;
 use crate::resolve::{ImportRequest, Probes, Resolver};
+use crate::shaderlab;
 use crate::vue;
 
 mod cpp;
+mod csharp;
 mod golang;
 mod javascript;
 mod python;
 mod rustlang;
+mod shell;
+mod sql;
 
 const MAX_HEADER_CHARS: usize = 400;
 const MAX_DOC_CHARS: usize = 300;
@@ -44,6 +48,11 @@ pub enum Language {
     Rust,
     Go,
     Cpp,
+    CSharp,
+    Hlsl,
+    ShaderLab,
+    Shell,
+    Sql,
 }
 
 impl Language {
@@ -64,6 +73,11 @@ impl Language {
             "rs" => Self::Rust,
             "go" => Self::Go,
             "c" | "cc" | "cpp" | "cxx" | "h" | "hh" | "hpp" | "hxx" => Self::Cpp,
+            "cs" => Self::CSharp,
+            "hlsl" | "hlsli" | "cginc" | "compute" => Self::Hlsl,
+            "shader" => Self::ShaderLab,
+            "sh" | "bash" => Self::Shell,
+            "sql" => Self::Sql,
             _ => return None,
         };
         Some(language)
@@ -81,6 +95,11 @@ impl Language {
             Self::Rust => "rust",
             Self::Go => "go",
             Self::Cpp => "cpp",
+            Self::CSharp => "csharp",
+            Self::Hlsl => "hlsl",
+            Self::ShaderLab => "shaderlab",
+            Self::Shell => "shell",
+            Self::Sql => "sql",
         }
     }
 
@@ -93,6 +112,10 @@ impl Language {
             Self::Rust => tree_sitter_rust::LANGUAGE,
             Self::Go => tree_sitter_go::LANGUAGE,
             Self::Cpp => tree_sitter_cpp::LANGUAGE,
+            Self::CSharp => tree_sitter_c_sharp::LANGUAGE,
+            Self::Hlsl | Self::ShaderLab => tree_sitter_hlsl::LANGUAGE_HLSL,
+            Self::Shell => tree_sitter_bash::LANGUAGE,
+            Self::Sql => tree_sitter_postgres::LANGUAGE,
             Self::Vue => return None,
         };
         Some(grammar.into())
@@ -106,7 +129,11 @@ impl Language {
             Self::Python => Family::Python,
             Self::Rust => Family::Rust,
             Self::Go => Family::Go,
-            Self::Cpp => Family::Cpp,
+            // HLSL declares functions, structs and includes the way C++ does.
+            Self::Cpp | Self::Hlsl | Self::ShaderLab => Family::Cpp,
+            Self::CSharp => Family::CSharp,
+            Self::Shell => Family::Shell,
+            Self::Sql => Family::Sql,
         }
     }
 }
@@ -119,13 +146,16 @@ pub(crate) enum Family {
     Rust,
     Go,
     Cpp,
+    CSharp,
+    Shell,
+    Sql,
 }
 
 impl Family {
     fn separator(self) -> &'static str {
         match self {
             Self::Rust | Self::Cpp => "::",
-            Self::Script | Self::Python | Self::Go => ".",
+            Self::Script | Self::Python | Self::Go | Self::CSharp | Self::Shell | Self::Sql => ".",
         }
     }
 }
@@ -319,6 +349,11 @@ pub(crate) fn parse_unlinked(
             let view = vue::script_view(source);
             (view.language, view.masked)
         }
+        Language::ShaderLab => {
+            let code = shaderlab::code_view(source);
+            (language, shaderlab::without_macros(&code))
+        }
+        Language::Hlsl => (language, shaderlab::without_macros(source)),
         _ => (language, source.to_vec()),
     };
     let grammar = grammar_language.grammar().ok_or_else(|| AstError::Parse {
@@ -344,8 +379,14 @@ pub(crate) fn parse_unlinked(
         Family::Rust => rustlang::extract(&mut ctx, root),
         Family::Go => golang::extract(&mut ctx, root),
         Family::Cpp => cpp::extract(&mut ctx, root),
+        Family::CSharp => csharp::extract(&mut ctx, root),
+        Family::Shell => shell::extract(&mut ctx, root),
+        Family::Sql => sql::extract(&mut ctx, root),
     }
-    let (symbols, state) = ctx.finish();
+    let (mut symbols, state) = ctx.finish();
+    if language == Language::ShaderLab {
+        symbols.splice(0..0, shaderlab::shader_symbol(source));
+    }
     let snapshot = AstSnapshot {
         path: rel_path.to_string(),
         language,
@@ -676,6 +717,7 @@ impl<'t> Ctx<'t> {
             (Family::Rust, "scoped_type_identifier") => true,
             (Family::Go, "qualified_type") => true,
             (Family::Cpp, "qualified_identifier") => true,
+            (Family::CSharp, "identifier" | "qualified_name") => true,
             (Family::Python, "identifier" | "attribute") => true,
             (Family::Python, "string_content") => is_identifier_path(&self.text(node)),
             _ => false,
@@ -744,7 +786,7 @@ impl<'t> Ctx<'t> {
             Family::Python => PYTHON.contains(&name),
             Family::Go => GO.contains(&name),
             Family::Rust => name == "Self",
-            Family::Script | Family::Cpp => false,
+            Family::Script | Family::Cpp | Family::CSharp | Family::Shell | Family::Sql => false,
         }
     }
 
@@ -786,6 +828,15 @@ impl<'t> Ctx<'t> {
             }
             (Family::Cpp, "call_expression") => node.child_by_field_name("function"),
             (Family::Cpp, "new_expression") => node.child_by_field_name("type"),
+            (Family::CSharp, "invocation_expression") => {
+                let function = node.child_by_field_name("function")?;
+                match function.kind() {
+                    // `made?.Foo()`: only the member after `?` can be named.
+                    "conditional_access_expression" => named_children(function).into_iter().last(),
+                    _ => Some(function),
+                }
+            }
+            (Family::CSharp, "object_creation_expression") => node.child_by_field_name("type"),
             _ => None,
         }
     }
@@ -809,6 +860,10 @@ impl<'t> Ctx<'t> {
             "template_function",
             "type_identifier",
             "nested_identifier",
+            "member_access_expression",
+            "member_binding_expression",
+            "generic_name",
+            "qualified_name",
         ];
         if !NAMEABLE.contains(&callee.kind()) {
             return;
@@ -827,6 +882,18 @@ impl<'t> Ctx<'t> {
         });
     }
 
+    /// Records a reference a walker found by name rather than by node.
+    pub fn reference(&mut self, kind: EdgeKind, source: Option<&str>, target: String, line: usize) {
+        self.links.refs.push(PendingRef {
+            source: source.map(str::to_string),
+            scope: None,
+            target,
+            via_self: false,
+            kind,
+            line,
+        });
+    }
+
     /// The first paragraph of the comments immediately above `anchor`.
     fn leading_doc(&self, anchor: Node) -> Option<String> {
         let mut comments = Vec::new();
@@ -838,7 +905,10 @@ impl<'t> Ctx<'t> {
                 cursor = node.prev_sibling();
                 continue;
             }
-            if !matches!(node.kind(), "comment" | "line_comment" | "block_comment") {
+            if !matches!(
+                node.kind(),
+                "comment" | "line_comment" | "block_comment" | "documentation_comment"
+            ) {
                 break;
             }
             if end_row(node) + 1 < next_row {
@@ -864,7 +934,17 @@ impl<'t> Ctx<'t> {
         match self.family {
             Family::Rust if is_block_doc(last) => paragraph_of(&[last]),
             Family::Rust => paragraph_of(&trailing_run(comments, |c| is_line_doc(c))),
-            Family::Python => paragraph_of(&trailing_run(comments, |c| c.starts_with('#'))),
+            Family::Python | Family::Shell => {
+                paragraph_of(&trailing_run(comments, |c| c.starts_with('#')))
+            }
+            Family::Sql => paragraph_of(&trailing_run(comments, |c| c.starts_with("--"))),
+            Family::CSharp => {
+                let text = paragraph_of(&trailing_run(comments, |c| is_slash(c)))?;
+                // `<param>` and `<returns>` follow the summary.
+                let summary = text.split("</summary>").next().unwrap_or(&text);
+                let plain = collapse_ws(&without_tags(summary));
+                Some(plain).filter(|t| !t.is_empty())
+            }
             Family::Script | Family::Go | Family::Cpp if is_block_doc(last) => {
                 paragraph_of(&[last])
                     .or_else(|| paragraph_of(&trailing_run(earlier, |c| is_slash(c))))
@@ -1038,10 +1118,10 @@ impl Linker<'_> {
         if self.qualified.contains(target) {
             return (here(), target.to_string());
         }
-        // Members of the enclosing type: `this.x()`, `self.x()`, and C++'s
-        // implicit `this` for an unqualified call inside a method.
+        // Members of the enclosing type: `this.x()`, `self.x()`, and the
+        // implicit `this` of C++ and C# for an unqualified call inside a method.
         if let Some(scope) = pending.scope.as_deref()
-            && (pending.via_self || self.family == Family::Cpp)
+            && (pending.via_self || matches!(self.family, Family::Cpp | Family::CSharp))
         {
             let member = format!("{scope}{sep}{target}");
             if self.qualified.contains(member.as_str()) {
@@ -1172,8 +1252,13 @@ fn normalize_callee(text: &str, family: Family, receiver: Option<&str>) -> Optio
         Family::Python => vec!["self.", "cls."],
         Family::Rust => vec!["self.", "Self::", "self::"],
         Family::Cpp => vec!["this."],
+        Family::CSharp => vec!["this.", "base."],
+        Family::Shell | Family::Sql => vec![],
         Family::Go => receiver_prefix.iter().map(String::as_str).collect(),
     };
+    if family == Family::CSharp {
+        target = target.trim_start_matches(['.', '?']).to_string();
+    }
     let mut via_self = false;
     for prefix in prefixes {
         if let Some(rest) = target.strip_prefix(prefix) {
@@ -1187,6 +1272,27 @@ fn normalize_callee(text: &str, family: Family, receiver: Option<&str>) -> Optio
         return None;
     }
     Some((target, via_self))
+}
+
+/// An XML doc comment without its tags; a `cref` or `name` keeps its value.
+fn without_tags(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, tail)) = rest.split_once('<') {
+        let Some((tag, after)) = tail.split_once('>') else {
+            break;
+        };
+        out.push_str(before);
+        if let Some((_, value)) = tag
+            .split_once("ref=\"")
+            .or_else(|| tag.split_once("name=\""))
+        {
+            out.push_str(value.split('"').next().unwrap_or(value));
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 fn is_directive(comment: &str) -> bool {
@@ -1218,7 +1324,7 @@ fn clean_comment(raw: &str) -> String {
         .map(|line| {
             let mut t = line.trim();
             t = t.strip_suffix("*/").unwrap_or(t).trim_end();
-            for prefix in ["/**", "/*!", "/*", "///", "//!", "//", "#", "*"] {
+            for prefix in ["/**", "/*!", "/*", "///", "//!", "//", "#", "--", "*"] {
                 if let Some(rest) = t.strip_prefix(prefix) {
                     t = rest;
                     break;

@@ -24,7 +24,7 @@ Caipira separates **what happened** from **what is currently true**:
   - Indexed with dual-form FTS5 (`porter unicode61`, matching both abbreviated and expanded lexicon forms) and backfilled on idle with 384-dimensional local embeddings for hybrid BM25 + cosine similarity search.
 
 ### 2. Polyglot Incremental Rust AST Engine (`rust/caipira-ast` + `ast.js`)
-- A standalone Rust binary (`caipira-ast`) powered by `tree-sitter`, `ignore`, and `rayon` indexes **8 language families**:
+- A standalone Rust binary (`caipira-ast`) powered by `tree-sitter`, `ignore`, and `rayon` indexes **13 language families**:
   - **JavaScript** (`.js`, `.mjs`, `.cjs`)
   - **TypeScript** (`.ts`, `.mts`, `.cts`)
   - **React JSX / TSX** (`.jsx`, `.tsx`)
@@ -33,6 +33,11 @@ Caipira separates **what happened** from **what is currently true**:
   - **Rust** (`.rs`)
   - **Go** (`.go`)
   - **C / C++** (`.c`, `.h`, `.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`)
+  - **C#** (`.cs`; names are qualified by type, not by namespace, and calls into other files are matched by name)
+  - **HLSL** (`.hlsl`, `.hlsli`, `.cginc`, `.compute`)
+  - **Unity ShaderLab** (`.shader`: the HLSL blocks at their original lines, and the shader itself with its material properties)
+  - **Shell** (`.sh`, `.bash`: functions, the calls between them, and sourced files)
+  - **PostgreSQL and PL/pgSQL** (`.sql`: tables with their columns, views, types, functions, and the tables and functions a body uses)
 - Extracts structured symbols (`function`, `method`, `class`, `struct`, `interface`, `trait`, `enum`, `type`, `union`, `const`), structured parameters (`name`, `type_annotation`, `default_value`), `return_type`, `doc_summary`, normalized `signature_text`, 64-bit truncated SHA-256 `signature_hash` (`hex::encode(&Sha256::digest(&payload)[..8])`), and dependency edges (`calls`, `imports`, `uses_type`, `extends`, `implements`).
 - **Three-tier incremental sync**: `(size, mtime_ms)` fast gate → `sha256` content gate → `tree-sitter` parse only on modified files, plus probe-based cross-file relinking (`ast_links` / `ast_link_probes`) so newly added or edited exports automatically resolve callers and importers across the workspace. Stored symbol rows (`1`-based line spans and `params_json`) are validated on read so corrupt rows fail transactionally without partial writes.
 - **Zero-spawn read path**: Symbol searches (`workspace_symbols`) and deep symbol inspections (`inspect_symbol`) run as pure in-process SQLite queries (`ast_files`, `ast_symbols`, `ast_edges`, `ast_symbols_fts`) in `ast.js`.

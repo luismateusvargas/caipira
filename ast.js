@@ -380,7 +380,7 @@ function queryWorkspaceSymbols(dbFile, filters = {}) {
   });
 }
 
-const SOURCE_EXTENSION = /\.(?:[cm]?[jt]sx?|vue|pyi?|rs|go|c|cc|cpp|cxx|h|hh|hpp|hxx)$/i;
+const SOURCE_EXTENSION = /\.(?:[cm]?[jt]sx?|vue|pyi?|rs|go|c|cc|cpp|cxx|h|hh|hpp|hxx|cs|hlsli?|cginc|compute|shader|sh|bash|sql)$/i;
 
 // Selectors: a symbol id; "path::qualified.name"; "path:line" for the
 // innermost symbol enclosing that line; a bare qualified or simple name; or

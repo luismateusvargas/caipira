@@ -390,8 +390,9 @@ function selectWorkspaceSymbols(db, subpath, room) {
     FROM ast_symbols WHERE is_public = 1`).all();
   if (rows.length === 0) return null;
 
-  // Only resolved edges count: an unresolved target names a symbol without
-  // saying which file it lives in. Calls, type uses and inheritance point at
+  // An unresolved target names a symbol without saying which file it lives in,
+  // so it does not count, except from languages whose imports name no file:
+  // there it counts when a single public symbol has that name. Calls, type uses and inheritance point at
   // a symbol; an import points at the whole file it loads.
   const symbolFanIn = new Map();
   for (const edge of db.prepare(`SELECT target_path, target_symbol, COUNT(*) AS n FROM ast_edges
@@ -402,6 +403,17 @@ function selectWorkspaceSymbols(db, subpath, room) {
     WHERE target_path IS NOT NULL AND edge_kind = 'imports' GROUP BY target_path`).all()
     .map(edge => [edge.target_path, edge.n]));
 
+  const nameCount = new Map();
+  for (const row of rows) nameCount.set(row.name, (nameCount.get(row.name) || 0) + 1);
+  const nameFanIn = new Map();
+  for (const edge of db.prepare(`SELECT target_symbol, COUNT(*) AS n FROM ast_edges
+    WHERE target_path IS NULL AND edge_kind != 'imports'
+      AND source_path IN (SELECT path FROM ast_files WHERE language IN ('csharp', 'hlsl', 'shaderlab', 'sql'))
+    GROUP BY target_symbol`).all()) {
+    const name = edge.target_symbol.split(/\.|::/).pop();
+    if (nameCount.get(name) === 1) nameFanIn.set(name, (nameFanIn.get(name) || 0) + edge.n);
+  }
+
   const symbols = rows.map(row => ({
     line: `- ${row.path}::${row.qualified_name} (${row.kind} L${row.start_line}-${row.end_line})`,
     path: row.path,
@@ -410,6 +422,7 @@ function selectWorkspaceSymbols(db, subpath, room) {
     local: withinSubpath(subpath, row.path) ? 1 : 0,
     fanIn: (symbolFanIn.get(`${row.path}\0${row.qualified_name}`) || 0)
       + (row.name !== row.qualified_name ? symbolFanIn.get(`${row.path}\0${row.name}`) || 0 : 0)
+      + (nameFanIn.get(row.name) || 0)
       + (fileFanIn.get(row.path) || 0),
     depth: row.path.split('/').length - 1
   }));

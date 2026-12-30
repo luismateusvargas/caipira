@@ -5,3 +5,4 @@ models/*
 experiments/*
 *.db*
 explore-ui/dist/
+/CLAUDE.md

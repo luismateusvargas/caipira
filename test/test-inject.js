@@ -241,6 +241,13 @@ console.log('\n10. session-start symbol map ranking, packing and budget');
   check('without a subpath, fan-in then shallower path decide; unresolved edges do not count',
     globalMap === global, globalMap);
 
+  sdb.prepare(`INSERT INTO ast_files (path, language, content_sha256, size, mtime_ms, indexed_at)
+    VALUES ('a.js', 'csharp', '', 0, 0, 0)`).run();
+  const byName = buildInjection(sdb, ws, { budget: global.length });
+  check('a language without file imports counts a name only one public symbol has',
+    byName !== null && byName.includes('lib/deep/util.js::helper'), byName);
+  sdb.prepare("DELETE FROM ast_files WHERE path = 'a.js'").run();
+
   for (const budget of [0, 20, 60, 110, 150, 250, 400]) {
     const text = buildInjection(sdb, ws, { cwd: path.join(dir, 'feature'), budget });
     check(`symbol map within a strict ${budget}-character budget`, !text || text.length <= budget, text?.length);
