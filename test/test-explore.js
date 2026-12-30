@@ -608,7 +608,7 @@ async function main() {
     const home = tempDir('explore-launch-');
     fs.copyFileSync(path.join(ROOT, 'caipira.sh'), path.join(home, 'caipira.sh'));
     fs.symlinkSync(path.join(ROOT, 'explore-server.js'), path.join(home, 'explore-server.js'));
-    const nodeDir = path.join(home, 'node22', 'node-v22.23.4-linux-x64', 'bin');
+    const nodeDir = path.join(home, 'node22', require(ROOT + '/runtime.js').selectArchive().release, 'bin');
     fs.mkdirSync(nodeDir, { recursive: true });
     fs.writeFileSync(path.join(nodeDir, 'node'),
       `#!/bin/sh\nif [ "$1" = "--version" ]; then printf 'v22.23.4\\n'; exit 0; fi\nexec ${JSON.stringify(process.execPath)} "$@"\n`,

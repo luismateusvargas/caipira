@@ -505,8 +505,10 @@ console.log('\n17. a missing, failing or slow caipira-ast never blocks session s
   fs.writeFileSync(slow, '#!/bin/sh\nexec sleep 30\n', { mode: 0o755 });
   const cases = [
     ['missing', path.join(fake, 'does-not-exist'), 'AST sync skipped: CAIPIRA_AST_BIN does not point at an executable'],
-    ['failing', failing, 'AST sync skipped: boom'],
-    ['timed out', slow, 'AST sync skipped: caipira-ast timed out']
+    // The stand-in parsers are shell scripts, which Windows cannot start.
+    ...(process.platform === 'win32' ? [] : [
+      ['failing', failing, 'AST sync skipped: boom'],
+      ['timed out', slow, 'AST sync skipped: caipira-ast timed out']])
   ];
   for (const [label, bin, message] of cases) {
     const started = Date.now();
@@ -576,8 +578,9 @@ console.log('\n18. session start stays inside the client timeout with a hung par
 {
   const fake = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-hung-ast-'));
   const cases = [
-    ['a hung sync', 'hung-index', null, ['index'], 7000],
-    ['a hung re-index after a good sync', 'hung-update', `${STATS}}`, ['index', 'update-file'], 4000],
+    ...(process.platform === 'win32' ? [] : [
+      ['a hung sync', 'hung-index', null, ['index'], 7000],
+      ['a hung re-index after a good sync', 'hung-update', `${STATS}}`, ['index', 'update-file'], 4000]]),
     ['a missing parser', 'absent', undefined, [], 2000]
   ];
   for (const [label, name, indexOutput, expectedRuns, withinMs] of cases) {
@@ -601,7 +604,7 @@ console.log('\n18. session start stays inside the client timeout with a hung par
 }
 
 console.log('\n19. a partial sync is reported once and startup carries on');
-{
+if (process.platform !== 'win32') {
   const fake = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-partial-ast-'));
   const dir = symbolWorkspace('hook-partial-', ['alpha']);
   run('codex', 'SessionStart', { session_id: 'hook-partial-seed', cwd: dir });

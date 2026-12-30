@@ -156,6 +156,15 @@ const { call, tool } = server;
   const rangeDetail = await tool('inspect_symbol', { symbol: 'greet', path: 'symbols.js', cwd: tmp });
   check('inspect_symbol links overlapping file line evidence', ranged.evidence_ranges?.length === 1 &&
     rangeDetail.facts.some(f => f.fact_id === ranged.id && f.evidence_status === 'file_range'), JSON.stringify(rangeDetail.facts));
+  if (process.platform !== 'win32') {
+    const alias = `${tmp}-alias`;
+    fs.symlinkSync(tmp, alias);
+    const aliased = await tool('record_fact', { kind: 'decision', title: 'greet through a symlink', body: 'The same line by another path.',
+      evidence_ranges: [{ path: path.join(alias, 'symbols.js'), start_line: 1, end_line: 1 }], cwd: tmp });
+    const seen = await tool('inspect_symbol', { symbol: 'greet', path: 'symbols.js', cwd: tmp });
+    fs.unlinkSync(alias);
+    check('line evidence recorded through a symlink is linked too', seen.facts.some(f => f.fact_id === aliased.id), JSON.stringify(seen.facts));
+  }
   const callerRange = await tool('record_fact', { kind: 'decision', title: 'caller line',
     body: 'The second line calls greet.', evidence_ranges: [{ path: source, start_line: 2, end_line: 2 }], cwd: tmp });
   const isolatedRange = await tool('inspect_symbol', { symbol: 'greet', path: 'symbols.js', cwd: tmp });

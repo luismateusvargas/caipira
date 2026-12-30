@@ -40,6 +40,8 @@ const FACTS = [
 // run before workspace.js or store.js is loaded: both read CAIPIRA_HOME once.
 /** @returns {string} The CAIPIRA_HOME this process will use. */
 function ensureIsolatedHome() {
+  // macOS keeps its temp folder behind a symlink; the suites compare real paths.
+  if (process.platform !== 'win32') process.env.TMPDIR = fs.realpathSync(os.tmpdir());
   if (process.env.CAIPIRA_HOME) return process.env.CAIPIRA_HOME;
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'caipira-home-'));
   process.env.CAIPIRA_HOME = home;

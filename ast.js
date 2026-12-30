@@ -12,7 +12,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { ROOT, openWorkspaceDb } = require('./workspace');
+const { ROOT, canonicalKey, openWorkspaceDb } = require('./workspace');
 const { logError } = require('./errors');
 // Dependency-free, so install can name packaged assets before dependencies exist.
 const { platformBinaryName } = require('./runtime');
@@ -496,15 +496,17 @@ function inspectSymbol(dbFile, selector, opts = {}) {
     `).all(symbol.path, symbol.qualified_name)
       .map(row => ({ ...row, evidence_status: row.signature_hash === symbol.signature_hash ? 'current' : 'drifted' }));
     if (opts.workspaceRoot) {
-      const source = path.resolve(opts.workspaceRoot, symbol.path);
+      const source = canonicalKey(path.resolve(opts.workspaceRoot, symbol.path));
       const ranged = db.prepare(`SELECT f.id AS fact_id, f.kind, f.title, f.summary, f.state,
-        e.start_line, e.end_line FROM fact_evidence e JOIN facts f ON f.id = e.fact_id
-        WHERE e.path = ? AND e.start_line IS NOT NULL AND e.end_line IS NOT NULL
+        e.start_line, e.end_line, e.path FROM fact_evidence e JOIN facts f ON f.id = e.fact_id
+        WHERE e.start_line IS NOT NULL AND e.end_line IS NOT NULL
           AND e.start_line <= ? AND e.end_line >= ?
           AND f.state IN ('active', 'needs_review') ORDER BY f.updated_at DESC`)
-        .all(source, symbol.end_line, symbol.start_line);
+        .all(symbol.end_line, symbol.start_line)
+        // The fact may name the file through a symlink, as with /tmp on macOS.
+        .filter(row => canonicalKey(row.path) === source);
       const attached = new Set(facts.map(f => f.fact_id));
-      for (const row of ranged) {
+      for (const { path: _path, ...row } of ranged) {
         if (!attached.has(row.fact_id)) facts.push({ ...row, evidence_status: 'file_range' });
       }
     }

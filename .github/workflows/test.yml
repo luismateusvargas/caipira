@@ -1,0 +1,31 @@
+name: Test
+
+# Every platform the release builds for, so a release tag never meets one first.
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, macos-15, macos-15-intel, windows-latest]
+    env:
+      NODE_PATH: ${{ github.workspace }}/runtime/node_modules
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.23.4'
+      - run: cargo test --manifest-path rust/caipira-ast/Cargo.toml
+      - run: cargo build --release --manifest-path rust/caipira-ast/Cargo.toml
+      - run: npm --prefix runtime ci --omit=dev --no-audit --no-fund
+      - run: npm test

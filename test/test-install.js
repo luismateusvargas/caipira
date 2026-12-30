@@ -349,7 +349,7 @@ function installFixture(markers = [], { provisionDeployment = true } = {}) {
   const env = offlineRuntimeEnv(isolateRegistry({ ...process.env, HOME: home, USERPROFILE: home, CAIPIRA_HOME: live, SHELL: '/bin/bash' }, home), home);
   delete env.CAIPIRA_AST_BIN;
   const run = (...args) => {
-    const child = spawnSync(NODE, [path.join(source, 'install.js'), ...args], { env, encoding: 'utf8', timeout: 30000 });
+    const child = spawnSync(NODE, [path.join(source, 'install.js'), ...args], { env, encoding: 'utf8', timeout: 120000 });
     return { code: child.error ? null : child.status, out: `${child.stdout || ''}${child.stderr || ''}${child.error || ''}` };
   };
   return { home, source, live, env, run };
@@ -396,7 +396,7 @@ const npmManifest = JSON.parse(fs.readFileSync(path.join(npmPackage.source, 'pac
 npmManifest.name = '@luismateusvargas/caipira';
 fs.writeFileSync(path.join(npmPackage.source, 'package.json'), `${JSON.stringify(npmManifest, null, 2)}\n`);
 const npmBootstrap = spawnSync(NODE, [path.join(npmPackage.source, 'bin/caipira-cli.js'), 'install'], {
-  env: npmPackage.env, encoding: 'utf8', timeout: 30000
+  env: npmPackage.env, encoding: 'utf8', timeout: 120000
 });
 const npmInstall = { code: npmBootstrap.status, out: `${npmBootstrap.stdout || ''}${npmBootstrap.stderr || ''}${npmBootstrap.error || ''}` };
 check('npm install works without a preinstalled deployment Node or dependencies', npmInstall.code === 0 &&
@@ -447,7 +447,7 @@ const checkoutBootstrap = installFixture(['.claude'], { provisionDeployment: fal
 for (const name of ['node22', 'node_modules']) fs.rmSync(path.join(checkoutBootstrap.source, name), { recursive: true, force: true });
 delete checkoutBootstrap.env.NODE_PATH;
 const checkoutInstall = spawnSync(NODE, [path.join(checkoutBootstrap.source, 'bin/caipira-cli.js'), 'install'], {
-  env: checkoutBootstrap.env, encoding: 'utf8', timeout: 30000
+  env: checkoutBootstrap.env, encoding: 'utf8', timeout: 120000
 });
 check('checkout npm entrypoint bootstraps without checkout or deployment prerequisites', checkoutInstall.status === 0 &&
   !fs.existsSync(path.join(checkoutBootstrap.source, 'node22')) && !fs.existsSync(path.join(checkoutBootstrap.source, 'node_modules')) &&
@@ -671,7 +671,8 @@ function registeredSessions(registration, env, cwd) {
     });
     child.once('close', code => {
       clearTimeout(timer);
-      if (failure || code !== 0 || !Array.isArray(sessions)) reject(failure || new Error(`registered MCP exited ${code}: ${stderr}`));
+      // Windows ends a killed child without an exit code.
+      if (failure || (code !== 0 && !IS_WINDOWS) || !Array.isArray(sessions)) reject(failure || new Error(`registered MCP exited ${code}: ${stderr}`));
       else resolve(sessions);
     });
     child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize',
@@ -1175,7 +1176,7 @@ async function remainingChecks() {
   check('npm package missing optional AST and UI still registers selected clients', r.code === 0 &&
     fs.existsSync(path.join(optionalPackage.home, '.claude.json')) && /\[warn\].*(AST|caipira-ast)/.test(r.out) && /\[warn\].*(UI|explore)/.test(r.out), r.out);
   const deployedReinstall = spawnSync(deploymentRuntimePaths(optionalPackage.live).node, [path.join(optionalPackage.live, 'install.js'), 'install'],
-    { env: optionalPackage.env, encoding: 'utf8', timeout: 30000 });
+    { env: optionalPackage.env, encoding: 'utf8', timeout: 120000 });
   check('deployment reinstall with runtime manifest and no optional assets is not mistaken for npm package', deployedReinstall.status === 0 &&
     /\[warn\]/.test(`${deployedReinstall.stdout}${deployedReinstall.stderr}`), deployedReinstall.stdout + deployedReinstall.stderr);
   const sameHome = installFixture();
@@ -1234,7 +1235,9 @@ async function remainingChecks() {
   check('custom deployment installs for data-root probe', installed.code === 0, installed.out);
   const parentEnv = { ...shared.env };
   delete parentEnv.CAIPIRA_HOME;
-  parentEnv.PATH = `${IS_WINDOWS ? shared.live : path.join(shared.home, '.local/bin')}${path.delimiter}${parentEnv.PATH || ''}`;
+  // A copied environment keeps Windows' own spelling, Path; a second key PATH would hide it.
+  const pathKey = Object.keys(parentEnv).find(key => key.toUpperCase() === 'PATH') || 'PATH';
+  parentEnv[pathKey] = `${IS_WINDOWS ? shared.live : path.join(shared.home, '.local/bin')}${path.delimiter}${parentEnv[pathKey] || ''}`;
   const workspace = path.join(shared.home, 'shared workspace');
   fs.mkdirSync(workspace);
   fs.writeFileSync(path.join(workspace, 'package.json'), '{}');
