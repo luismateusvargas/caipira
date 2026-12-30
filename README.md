@@ -176,7 +176,7 @@ Once registered, Caipira exposes **12 tools** to your coding agent over MCP:
 #### Knowledge Layer (Facts)
 - **`record_fact`**: Record a durable workspace fact (`kind`: `'decision' | 'constraint' | 'preference' | 'status' | 'gotcha'`, `title`, `body`, optional `summary`, `evidence` array of file paths, `evidence_symbols` array of symbol selectors like `"src/store.ts::UserStore.addUser"`, `evidence_ranges` array of `{ path, start_line, end_line }`, `scope`, `confidence` `0..1`, `ttl_days`, `supersedes`, `improves`).
 - **`search_facts`**: Search durable facts ranked by trust (`relevance × freshness`). All words must match; when no fact has them all, up to five facts with any of them are returned and marked `match: "any"`. Supports `include_stale` (default `true`) and `scope` (`'workspace'` default, or `'all'` to fuse results across every registered workspace via Reciprocal Rank Fusion). Each result keeps `state`, `trust`, and `stale_files` and adds the evidence check's `evidence_status`, whose `unchecked` count is symbol evidence the parser could not re-read just now: such a fact is unverified, not current, and no drift is assumed for it.
-- **`update_fact`**: Revise a fact in place (`kind`, `title`, `body`, `summary`, `scope`, `evidence`, `evidence_symbols`, `evidence_ranges`, `confidence`, `ttl_days`, `improves`, `improved`) or transition its `state` (`'active' | 'needs_review' | 'superseded' | 'revoked' | 'proposed'`). Setting `state: 'active'` re-baselines local file and symbol evidence fingerprints and renews TTL verification.
+- **`update_fact`**: Revise a fact in place (`kind`, `title`, `body`, `summary`, `scope`, `evidence`, `confidence`, `ttl_days`, `improves`, `improved`) or transition its `state` (`'active' | 'needs_review' | 'superseded' | 'revoked' | 'proposed'`). Setting `state: 'active'` re-baselines local file and symbol evidence fingerprints and renews TTL verification. To change a fact's linked symbols or line ranges, record a new fact that `supersedes` it.
 - **`retro`**: List the lessons whose `improves` target (a skill, script or command, set with `record_fact`) has not been changed yet, grouped by target and with their linked files and symbols. After editing the target, close the lesson with `update_fact` and `improved: true`.
 - **`check_drift`**: Re-verify active facts against their on-disk evidence files and AST symbol signatures (`stat` + `sha256` + `signature_hash` + `ttl_days`) and return only the drifted facts alongside `files_to_reread`.
 - **`list_workspaces`**: List all registered workspaces in `master.db` with their root paths, database files, and last-seen timestamps.
@@ -323,8 +323,8 @@ Releases are cut from an annotated `vX.Y.Z` tag. Set the same version in `packag
 
 ```sh
 # --cleanup=whitespace keeps Markdown headings (lines starting with #) in the notes.
-git tag -a --cleanup=whitespace -F release-notes.md v2.3.2
-git push origin master v2.3.2
+git tag -a --cleanup=whitespace -F release-notes.md v2.4.0
+git push origin master v2.4.0
 ```
 
 The tag runs `.github/workflows/release.yml`:
@@ -339,7 +339,7 @@ npm accepts a trusted publisher only for a package that already exists, so the f
 
 ```sh
 # Download the run's `release` artifact, then publish its tarball once (prompts for 2FA):
-npm publish luismateusvargas-caipira-2.3.2.tgz --access public
+npm publish luismateusvargas-caipira-2.4.0.tgz --access public
 # Trust this repository's release workflow for later releases (npm 11.15.0+, 2FA):
 npm trust github @luismateusvargas/caipira --file release.yml --repo luismateusvargas/caipira --allow-publish
 ```
