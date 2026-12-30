@@ -225,7 +225,7 @@ jobs:
           set -eu
           package=@luismateusvargas/caipira
           version="${GITHUB_REF_NAME#v}"
-          tarball="release/luismateusvargas-caipira-$version.tgz"
+          tarball="./release/luismateusvargas-caipira-$version.tgz"
           integrity="sha512-$(openssl dgst -sha512 -binary "$tarball" | base64 -w0)"
           status="$(curl --silent --show-error --output registry.json --write-out '%{http_code}' "https://registry.npmjs.org/@luismateusvargas%2fcaipira")"
           if [ "$status" = 404 ]; then
