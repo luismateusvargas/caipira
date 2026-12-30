@@ -792,6 +792,31 @@ console.log('\n23. native dependency and process failures always acknowledge and
   fs.rmSync(scratch, { recursive: true, force: true });
 }
 
+console.log('\nStartup context fits what Claude Code and Codex show the model');
+{
+  const { STARTUP_BUDGET_BYTES } = require(ROOT + '/inject.js');
+  const { FactStore } = require(ROOT + '/facts.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-startup-size-'));
+  fs.mkdirSync(path.join(dir, '.git'));
+  fs.writeFileSync(path.join(dir, 'ação.js'),
+    Array.from({ length: 600 }, (_, i) => `export function função${i}() {}`).join('\n') + '\n');
+  const db = openWorkspaceDb(ensureWorkspace(dir).dbFile);
+  const store = new FactStore(db, { machine: machineId(), agent: 'test', root: dir });
+  for (let i = 0; i < 5; i++) {
+    store.record({ kind: 'gotcha', title: `drifted ${i}`, body: 'x', summary: 'ç'.repeat(900), state: 'needs_review' });
+  }
+  store.record({ kind: 'status', title: 'short', body: 'x', summary: 'the short standing fact' });
+  db.close();
+  for (const client of ['claude-code', 'codex']) {
+    const text = run(client, 'SessionStart', { session_id: `size-${client}`, cwd: dir }).hookSpecificOutput.additionalContext;
+    const size = Buffer.byteLength(text);
+    check(`${client} startup message stays within ${STARTUP_BUDGET_BYTES} bytes`, size <= STARTUP_BUDGET_BYTES && size > STARTUP_BUDGET_BYTES - 1000, size);
+    check(`${client} keeps facts, symbols and the drift notice`, text.includes('the short standing fact') &&
+      /^- ação\.js::função\d+ /m.test(text) && text.includes('more public symbols omitted') && text.includes('evidence changed — resolve'));
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
 for (const probe of probes) fs.rmSync(probe.dir, { recursive: true, force: true });
 
 console.log('\n' + pass + ' passed, ' + fail + ' failed\n');

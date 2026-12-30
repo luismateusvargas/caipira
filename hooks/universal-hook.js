@@ -6,12 +6,12 @@
 const path = require('path');
 const { logError } = require('../errors');
 let MemoryStore, ensureWorkspace, machineId, buildInjection, buildDriftNotice, selectFacts, renderInjection;
-let PROMPT_BUDGET_CHARS, STARTUP_BUDGET_CHARS, FactStore, AstRefreshScope, syncWorkspaceAst, updateFileAst;
+let PROMPT_BUDGET_BYTES, STARTUP_BUDGET_BYTES, FactStore, AstRefreshScope, syncWorkspaceAst, updateFileAst;
 
 function loadModules() {
   ({ MemoryStore } = require('../store'));
   ({ ensureWorkspace, machineId } = require('../workspace'));
-  ({ buildInjection, buildDriftNotice, selectFacts, renderInjection, PROMPT_BUDGET_CHARS, STARTUP_BUDGET_CHARS } = require('../inject'));
+  ({ buildInjection, buildDriftNotice, selectFacts, renderInjection, PROMPT_BUDGET_BYTES, STARTUP_BUDGET_BYTES } = require('../inject'));
   ({ FactStore, AstRefreshScope } = require('../facts'));
   ({ syncWorkspaceAst, updateFileAst } = require('../ast'));
   // The addon loads on construction, not require(): probe it before workspace
@@ -374,15 +374,17 @@ function recallContext(db, input, workspace, deadlineAtMs) {
     // the cached conversation prefix stays put and an unrelated prompt adds
     // nothing at all.
     if (starting) {
+      // The trailing '' counts the separator that joins the recalled block.
+      const fixed = [CAIPIRA_STARTUP_INSTRUCTION, AST_STARTUP_INSTRUCTION, drift, ''].filter(part => part !== null).join('\n\n');
       const recalled = buildInjection(db, workspace,
-        { ...opts, cwd, budget: STARTUP_BUDGET_CHARS, prompt: '', uncheckedFacts });
+        { ...opts, cwd, budget: STARTUP_BUDGET_BYTES - Buffer.byteLength(fixed), prompt: '', uncheckedFacts });
       const extra = prompt
         ? recallBeyondStanding(db, prompt, { machine: opts.machine, root: workspace?.root, astScope }, recalled)
         : null;
       return [recalled, extra, drift].filter(Boolean).join('\n\n') || null;
     }
     const recalled = prompt
-      ? buildInjection(db, workspace, { ...opts, cwd, budget: PROMPT_BUDGET_CHARS, prompt, astScope })
+      ? buildInjection(db, workspace, { ...opts, cwd, budget: PROMPT_BUDGET_BYTES, prompt, astScope })
       : null;
     return [recalled, drift].filter(Boolean).join('\n\n') || null;
   } catch (error) {

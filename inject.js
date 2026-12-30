@@ -29,12 +29,14 @@ const MAX_FACTS = 3;
 const MAX_CHARS = 1200;
 const MAX_CANDIDATES = 40;
 
-// buildInjection's character budgets. A prompt turn (and any caller that
-// names no budget) gets the small one; session start pays for the symbol map
-// once, so it gets a larger one; no caller may exceed the cap.
-const PROMPT_BUDGET_CHARS = 2400;
-const STARTUP_BUDGET_CHARS = 24000;
-const MAX_BUDGET_CHARS = 64000;
+// buildInjection's budgets, in UTF-8 bytes. A prompt turn (and any caller that
+// names no budget) gets the small one; no caller may exceed the cap. The startup
+// one covers the whole session-start message, instructions included: above
+// 10,000 characters Claude Code shows only a 2,000-character preview, and above
+// about 10,000 bytes (2,500 tokens) Codex cuts out the middle.
+const PROMPT_BUDGET_BYTES = 2400;
+const STARTUP_BUDGET_BYTES = 9500;
+const MAX_BUDGET_BYTES = 64000;
 
 // Session start ranks this many of the most recently updated facts and shows
 // at most MAX_STANDING_FACTS of them; buildStandingInjection shows as many.
@@ -42,6 +44,7 @@ const STANDING_CANDIDATES = 40;
 const MAX_STANDING_FACTS = 8;
 const RECENT_SESSION_DIGESTS = 2;
 const DRIFT_NOTICE_LIMIT = 5;
+const DRIFT_NOTICE_BYTES = 3000;
 
 // Ranking bonuses added to a fact's prompt score: where the work stands
 // first, then the traps, then the standing rules; and a fact whose evidence
@@ -368,8 +371,11 @@ function isLocalEvidence(place, file, adapters = {}) {
   });
 }
 
+/** @param {string} text @returns {number} */
+const byteLength = text => Buffer.byteLength(text);
+
 /**
- * Renders the workspace's public symbol map within `room` characters.
+ * Renders the workspace's public symbol map within `room` bytes.
  *
  * Session start pays for the map once, so prompt turns never repeat it and
  * the conversation prefix stays cacheable. When the map outgrows its room,
@@ -381,7 +387,7 @@ function isLocalEvidence(place, file, adapters = {}) {
  * tell the agent the symbols exist.
  * @param {object} db Open workspace database.
  * @param {string} subpath Workspace-relative directory the session runs in, or ''.
- * @param {number} room Characters available for the whole block.
+ * @param {number} room Bytes available for the whole block.
  * @returns {string|null} null when there are no public symbols or not even the notice fits.
  * @throws {Error} When the symbol index cannot be read.
  */
@@ -430,20 +436,21 @@ function selectWorkspaceSymbols(db, subpath, room) {
 
   const header = 'Workspace symbols:';
   const footer = omitted => `(... ${omitted} more public symbols omitted to fit budget; use workspace_symbols or inspect_symbol)`;
-  const whole = symbols.reduce((length, symbol) => length + 1 + symbol.line.length, header.length);
+  const whole = symbols.reduce((length, symbol) => length + 1 + byteLength(symbol.line), byteLength(header));
   // No footer can be longer than the one omitting every symbol, so reserving
   // its length keeps the real footer inside the room.
-  const limit = whole <= room ? room : room - 1 - footer(symbols.length).length;
+  const limit = whole <= room ? room : room - 1 - byteLength(footer(symbols.length));
   const kept = [];
-  let used = header.length;
+  let used = byteLength(header);
   for (const symbol of symbols) {
-    if (used + 1 + symbol.line.length > limit) break;
-    used += 1 + symbol.line.length;
+    const size = 1 + byteLength(symbol.line);
+    if (used + size > limit) break;
+    used += size;
     kept.push(symbol);
   }
   if (kept.length === 0) {
     const notice = `${header}\n${footer(symbols.length)}`;
-    return notice.length <= room ? notice : null;
+    return byteLength(notice) <= room ? notice : null;
   }
 
   kept.sort((a, b) => b.local - a.local || symbolPlace(a, b));
@@ -504,13 +511,13 @@ function rankedFacts(db, workspace, opts, place) {
  * @param {{root: string}} workspace Resolved workspace.
  * @param {{cwd?: string, budget?: number, prompt?: string, machine?: string, astScope?: AstRefreshScope,
  *   uncheckedFacts?: ReadonlySet<number>, onFailure?: RecallFailureHandler}} [opts]
- *   budget defaults to PROMPT_BUDGET_CHARS and is capped at MAX_BUDGET_CHARS. uncheckedFacts are the
+ *   budget defaults to PROMPT_BUDGET_BYTES and is capped at MAX_BUDGET_BYTES. uncheckedFacts are the
  *   facts the caller's verification left with unchecked evidence; standing facts among them are flagged.
  * @returns {string|null} null when there is nothing to say.
  */
 function buildInjection(db, workspace, opts = {}) {
-  const budget = Math.max(0, Math.min(MAX_BUDGET_CHARS,
-    Number.isInteger(opts.budget) ? opts.budget : PROMPT_BUDGET_CHARS));
+  const budget = Math.max(0, Math.min(MAX_BUDGET_BYTES,
+    Number.isInteger(opts.budget) ? opts.budget : PROMPT_BUDGET_BYTES));
   if (!budget) return null;
   const attempt = (operation, build) => {
     try {
@@ -532,9 +539,10 @@ function buildInjection(db, workspace, opts = {}) {
   let used = 0;
   const add = line => {
     const candidate = blocks.length ? `\n${line}` : line;
-    if (used + candidate.length > budget) return false;
+    const size = byteLength(candidate);
+    if (used + size > budget) return false;
     blocks.push(line);
-    used += candidate.length;
+    used += size;
     return true;
   };
   if (facts.length) {
@@ -576,10 +584,15 @@ function buildDriftNotice(db, opts = {}) {
     if (rows.length === 0) return null;
 
     const lines = ['Caipira facts whose evidence changed — resolve before relying on them:'];
+    let used = 0;
     for (const row of rows) {
       const files = (row.paths || '').split('|').filter(Boolean).map(p => p.split(/[\\/]/).pop());
-      lines.push(`- [${row.kind}#${row.id}] ${row.summary}${files.length ? ` (changed: ${[...new Set(files)].join(', ')})` : ''}`);
+      const line = `- [${row.kind}#${row.id}] ${row.summary}${files.length ? ` (changed: ${[...new Set(files)].join(', ')})` : ''}`;
+      if (used + byteLength(line) > DRIFT_NOTICE_BYTES) continue;
+      used += byteLength(line);
+      lines.push(line);
     }
+    if (lines.length === 1) return null;
     lines.push('For each: if it still holds, reaffirm it via update_fact; if the change made it wrong, update_fact with the correction, or revoke it and record_fact the replacement with supersedes.');
     return lines.join('\n');
   } catch (error) {
@@ -591,5 +604,5 @@ function buildDriftNotice(db, opts = {}) {
 module.exports = {
   buildPromptInjection, buildStandingInjection, buildInjection, buildDriftNotice, selectFacts, renderInjection,
   selectWorkspaceSymbols, locateSession, isLocalEvidence, coverageOf, termGroups, MIN_COVERAGE, MIN_TRUST, MAX_FACTS,
-  PROMPT_BUDGET_CHARS, STARTUP_BUDGET_CHARS, MAX_BUDGET_CHARS
+  PROMPT_BUDGET_BYTES, STARTUP_BUDGET_BYTES, MAX_BUDGET_BYTES
 };

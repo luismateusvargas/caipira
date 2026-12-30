@@ -269,9 +269,9 @@ console.log('\n10. session-start symbol map ranking, packing and budget');
   check('budget above 64000 is capped at 64000', huge && huge.length <= 64000 && huge.length > 12000, huge?.length);
   check('omission notice counts exactly the symbols left out',
     huge?.endsWith(footer(2000 - kept)) && kept > 0 && kept < 2000, `${kept} kept`);
-  const startup = buildInjection(mdb, { root: dir }, { budget: 24000 });
-  check('startup budget of 24000 is respected', startup && startup.length <= 24000 && startup.includes('omitted'), startup?.length);
-  check('the same index renders byte-identical text', startup === buildInjection(mdb, { root: dir }, { budget: 24000 }));
+  const startup = buildInjection(mdb, { root: dir }, { budget: 9500 });
+  check('startup budget of 9500 is respected', startup && Buffer.byteLength(startup) <= 9500 && startup.includes('omitted'), startup?.length);
+  check('the same index renders byte-identical text', startup === buildInjection(mdb, { root: dir }, { budget: 9500 }));
   mdb.close();
   fs.rmSync(dir, { recursive: true, force: true });
 }
@@ -279,7 +279,7 @@ console.log('\n10. session-start symbol map ranking, packing and budget');
 const fs = require('fs'), os = require('os'), path = require('path');
 const { openWorkspaceDb } = require(ROOT + '/workspace.js');
 const {
-  selectWorkspaceSymbols, locateSession, PROMPT_BUDGET_CHARS, STARTUP_BUDGET_CHARS, MAX_BUDGET_CHARS
+  selectWorkspaceSymbols, locateSession, PROMPT_BUDGET_BYTES, STARTUP_BUDGET_BYTES, MAX_BUDGET_BYTES
 } = require(ROOT + '/inject.js');
 const addPublic = (sdb, file, name, start = 1, end = 1) => sdb.prepare(`INSERT INTO ast_symbols
   (path, name, qualified_name, kind, is_public, start_line, end_line, params_json, signature_text, signature_hash)
@@ -391,8 +391,8 @@ console.log('\n14. locality compares canonical paths by whole components');
 }
 
 console.log('\n15. named budgets keep their specified values');
-check('prompt, startup and maximum budgets', PROMPT_BUDGET_CHARS === 2400 && STARTUP_BUDGET_CHARS === 24000 &&
-  MAX_BUDGET_CHARS === 64000);
+check('prompt, startup and maximum budgets', PROMPT_BUDGET_BYTES === 2400 && STARTUP_BUDGET_BYTES === 9500 &&
+  MAX_BUDGET_BYTES === 64000);
 
 console.log('\n16. symbol evidence that could not be checked is never shown as settled');
 {
