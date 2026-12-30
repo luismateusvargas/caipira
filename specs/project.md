@@ -153,8 +153,8 @@ sh -n caipira.sh && git diff --check
 ## Evidence and unknowns
 
 - **Verified paths (2026-10-22):** `runtime.js`, `install.js`, `bin/caipira-cli.js`, `caipira.sh`, `caipira.cmd`, `hooks/universal-hook.js`, `mcp.js`, `errors.js`, `store.js`, `facts.js`, `inject.js`, `ast.js`, `workspace.js`, `migrate.js`, `explore-server.js`, `explore-ui/`, `rust/caipira-ast/`, `runtime/package.json`, `.github/workflows/release.yml`, `test/`.
-- **Verification at release v2.3.0 (Linux x64, 2026-12-30).**
-  - Node suites: 1,103 passed, 0 failed on Node 22.23.4. Rust: 58 tests passed; clippy is clean. UI: typecheck passed and 60 tests passed.
+- **Verification at release v2.3.1 (Linux x64, 2026-12-30).**
+  - Node suites: 1,107 passed, 0 failed on Node 22.23.4. Rust: 58 tests passed; clippy is clean. UI: typecheck passed and 60 tests passed.
   - Static musl `linux-x64` AST built in `rust:1-alpine` (no `INTERP`/`NEEDED`). The added grammars grow the binary from 14 MB to 40 MB, about 5 MB compressed.
 - **Verification at release v2.2.0 (Linux x64, 2026-10-22).**
   - Node suites: 1,081 passed, 0 failed, 0 skipped on Node 22.23.4.
@@ -169,7 +169,7 @@ sh -n caipira.sh && git diff --check
   - GitHub-hosted runner labels (`macos-15` arm64, `macos-15-intel` x64).
   - npm `package.json` `bin`/`files` documentation.
 - **Unknowns and open decisions.**
-  - macOS, Windows, and Linux arm64 have not been executed natively. The release workflow has not yet run on GitHub, and its OIDC publish path has not been exercised.
+  - The v2.3.0 release run failed in the macOS and Windows suites, so nothing was published under that version. `.github/workflows/test.yml` now runs the suites on Linux, macOS and Windows at each push. The OIDC publish path has not been exercised.
   - npm no longer accepts direct publishing with tokens that bypass 2FA: such a token returned 401 for the user on 2026-10-22. npm is targeting January 2027 for removing that path entirely. Trusted publishing needs npm 11.5.1+ and Node 22.14.0+, and the publish job installs npm 11.21.1 because Node 22.23.4 ships npm 10.9.9. `npm trust` needs npm 11.15.0+, account 2FA, and an existing package. Sources: [trusted publishers](https://docs.npmjs.com/trusted-publishers), the npm 12.2.0 `npm-trust` command docs, and the [stage-only token changelog](https://github.blog/changelog/2026-09-18-stage-only-npm-tokens-for-safer-automation), all accessed 2026-10-22.
   - Node 22 maintenance ends in April 2027. Moving the pin means changing `NODE_VERSION`, the checksum table, and the launchers. `better-sqlite3` 12.9.0 already ships Node 24 prebuilds.
   - The user has not said how constitution rules may be revised. Until they do, treat every rule change as their decision and record it here.

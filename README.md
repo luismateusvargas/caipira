@@ -202,15 +202,15 @@ Once registered, Caipira exposes **12 tools** to your coding agent over MCP:
 
 #### Knowledge Layer (Facts)
 - **`record_fact`**: Record a durable workspace fact (`kind`: `'decision' | 'constraint' | 'preference' | 'status' | 'gotcha'`, `title`, `body`, optional `summary`, `evidence` array of file paths, `evidence_symbols` array of symbol selectors like `"src/store.ts::UserStore.addUser"`, `evidence_ranges` array of `{ path, start_line, end_line }`, `scope`, `confidence` `0..1`, `ttl_days`, `supersedes`, `improves`).
-- **`search_facts`**: Search durable facts ranked by trust (`relevance × freshness`). Supports `include_stale` (default `true`) and `scope` (`'workspace'` default, or `'all'` to fuse results across every registered workspace via Reciprocal Rank Fusion). Each result keeps `state`, `trust`, and `stale_files` and adds the evidence check's `evidence_status`, whose `unchecked` count is symbol evidence the parser could not re-read just now: such a fact is unverified, not current, and no drift is assumed for it.
+- **`search_facts`**: Search durable facts ranked by trust (`relevance × freshness`). All words must match; when no fact has them all, up to five facts with any of them are returned and marked `match: "any"`. Supports `include_stale` (default `true`) and `scope` (`'workspace'` default, or `'all'` to fuse results across every registered workspace via Reciprocal Rank Fusion). Each result keeps `state`, `trust`, and `stale_files` and adds the evidence check's `evidence_status`, whose `unchecked` count is symbol evidence the parser could not re-read just now: such a fact is unverified, not current, and no drift is assumed for it.
 - **`update_fact`**: Revise a fact in place (`kind`, `title`, `body`, `summary`, `scope`, `evidence`, `evidence_symbols`, `evidence_ranges`, `confidence`, `ttl_days`, `improves`, `improved`) or transition its `state` (`'active' | 'needs_review' | 'superseded' | 'revoked' | 'proposed'`). Setting `state: 'active'` re-baselines local file and symbol evidence fingerprints and renews TTL verification.
 - **`retro`**: List the lessons whose `improves` target (a skill, script or command, set with `record_fact`) has not been changed yet, grouped by target and with their linked files and symbols. After editing the target, close the lesson with `update_fact` and `improved: true`.
 - **`check_drift`**: Re-verify active facts against their on-disk evidence files and AST symbol signatures (`stat` + `sha256` + `signature_hash` + `ttl_days`) and return only the drifted facts alongside `files_to_reread`.
 - **`list_workspaces`**: List all registered workspaces in `master.db` with their root paths, database files, and last-seen timestamps.
 
 #### Structural Code Intelligence Layer (AST Symbols)
-- **`workspace_symbols`**: Search or list indexed AST symbols in the current workspace by `query` (FTS5 over name, qualified name, signature, and docstring), `path` prefix, `kind` (`function`, `method`, `class`, `struct`, `interface`, `trait`, `enum`, `type`, `union`, `const`), `exported_only`, and `limit`. Incrementally refreshes the workspace index when `refresh: true` or on first query.
-- **`inspect_symbol`**: Inspect a symbol's full contract and relationships without reading the entire file. Accepts `selector` (`"path/to/file.ts::Qualified.name"`, `"path/to/file.ts:line"`, or `"Qualified.name"`) or explicit `path` + `qualified_name` / `line`. Returns signature, structured `params`, `return_type`, `doc_summary`, `callers`, `callees`, `uses_types`, `used_by`, `extends`, `implements`, `inherited_by`, file `imports` / `imported_by`, and anchored `facts` with live `evidence_status`.
+- **`workspace_symbols`**: Find definitions by `query` (FTS5 over name, qualified name, signature, and docstring) or outline one file or folder with `path_prefix`, filtered by `kind`, `public_only`, and `limit`. Results are grouped by file with each symbol's id, line range, signature, and first doc words. The index refreshes incrementally on first use.
+- **`inspect_symbol`**: Inspect a symbol's contract and relationships without reading the file. `symbol` is an id, `"path/to/file.ts::Qualified.name"`, `"path/to/file.ts:line"`, or a name, optionally narrowed by `path`. Returns the signature, `params`, `return_type`, `doc_summary`, `callers`, `callees`, type use, inheritance, file imports, and anchored `facts` with live `evidence_status`; empty lists are left out.
 
 #### Episodic Layer (Observations & Sessions)
 - **`search`**: Hybrid FTS5 BM25 + 384-dim cosine similarity search over session observations and session digests (with automatic substring `LIKE` fallback).
@@ -288,8 +288,8 @@ Releases are cut from an annotated `vX.Y.Z` tag. Set the same version in `packag
 
 ```sh
 # --cleanup=whitespace keeps Markdown headings (lines starting with #) in the notes.
-git tag -a --cleanup=whitespace -F release-notes.md v2.3.0
-git push origin master v2.3.0
+git tag -a --cleanup=whitespace -F release-notes.md v2.3.1
+git push origin master v2.3.1
 ```
 
 The tag runs `.github/workflows/release.yml`:
@@ -304,7 +304,7 @@ npm accepts a trusted publisher only for a package that already exists, so the f
 
 ```sh
 # Download the run's `release` artifact, then publish its tarball once (prompts for 2FA):
-npm publish luismateusvargas-caipira-2.3.0.tgz --access public
+npm publish luismateusvargas-caipira-2.3.1.tgz --access public
 # Trust this repository's release workflow for later releases (npm 11.15.0+, 2FA):
 npm trust github @luismateusvargas/caipira --file release.yml --repo luismateusvargas/caipira --allow-publish
 ```
