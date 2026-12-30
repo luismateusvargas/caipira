@@ -427,7 +427,7 @@ async function handle(msg) {
                 ttl_days: { type: 'number', description: 'Re-verify after this many days. Defaults to 14 for status, none otherwise.' },
                 supersedes: { type: 'number', description: 'Fact id this replaces. The old fact is kept and marked superseded.' },
                 improves: { type: 'string', description: 'Absolute path of the skill, instruction file or script this lesson should change, or the MCP tool or command it is about. retro lists the lesson until update_fact sets improved.' },
-                session_id: { type: 'string' },
+                session_id: { type: 'string', description: 'Session the fact came from, if known' },
                 cwd: { type: 'string', description: 'Workspace path (defaults to the server working directory)' }
               },
               required: ['kind', 'title', 'body']
@@ -435,19 +435,19 @@ async function handle(msg) {
           },
           {
             name: 'search_facts',
-            description: 'Search durable facts, ranked by trust (relevance x still-true). Prefer this over `search` when you need what was decided rather than what happened. Results carry evidence_status: a fact whose files changed is flagged and ranked down, and evidence_status.unchecked counts symbol evidence that could not be re-read just now, so such a fact is unverified rather than current. Defaults to this workspace; pass scope="all" to search every registered workspace when the current one has no answer and another project likely solved the same problem.',
+            description: 'Look up what is already settled about this workspace before you search or read code: decisions, constraints and traps others already hit. Give 1-3 keywords, such as a type, file or tool name, not a sentence; when no fact has all of them, facts with any of them are returned (match: "any"), so check that those are relevant. A fact without a drift warning can be acted on without re-reading its files. Ranked by trust (relevance x still-true). Prefer this over `search` when you need what was decided rather than what happened. Results carry evidence_status: a fact whose files changed is flagged and ranked down, and evidence_status.unchecked counts symbol evidence that could not be re-read just now, so such a fact is unverified rather than current. Defaults to this workspace; pass scope="all" to search every registered workspace when the current one has no answer and another project likely solved the same problem.',
             inputSchema: {
               type: 'object',
               properties: {
-                query: { type: 'string' },
-                limit: { type: 'number', default: 10 },
+                query: { type: 'string', description: '1-3 keywords, e.g. "UserStore" or "login timeout"' },
+                limit: { type: 'number', default: 10, description: 'Most facts to return' },
                 include_stale: { type: 'boolean', description: 'Include facts needing review (default true)' },
                 scope: {
                   type: 'string',
                   enum: ['workspace', 'all'],
                   description: 'workspace (default) searches only here. "all" searches every registered workspace; each result carries the workspace it came from. Facts from another workspace were settled against a different codebase — treat them as precedent to check, not as settled truth here.'
                 },
-                cwd: { type: 'string' }
+                cwd: { type: 'string', description: 'Workspace path (defaults to the server working directory)' }
               },
               required: ['query']
             }
@@ -458,16 +458,19 @@ async function handle(msg) {
             inputSchema: {
               type: 'object',
               properties: {
-                id: { type: 'number' },
-                kind: { type: 'string', enum: ['decision', 'constraint', 'preference', 'status', 'gotcha'] },
-                title: { type: 'string' }, body: { type: 'string' }, summary: { type: 'string' },
+                id: { type: 'number', description: 'Fact id, from search_facts, retro or inspect_symbol' },
+                kind: { type: 'string', enum: ['decision', 'constraint', 'preference', 'status', 'gotcha'], description: 'As in record_fact' },
+                title: { type: 'string', description: 'Short handle, a few words' },
+                body: { type: 'string', description: 'The full corrected statement; replaces the old one' },
+                summary: { type: 'string', description: 'The one line future sessions see' },
                 scope: { type: 'string', description: 'Sub-path this fact applies to' },
                 evidence: { type: 'array', items: { type: 'string' }, description: 'Replaces this machine\'s evidence files; each is re-fingerprinted' },
-                state: { type: 'string', enum: ['active', 'needs_review', 'superseded', 'revoked', 'proposed'] },
-                confidence: { type: 'number' }, ttl_days: { type: 'number' },
+                state: { type: 'string', enum: ['active', 'needs_review', 'superseded', 'revoked', 'proposed'], description: 'active = checked again and still true, which clears a drift warning; revoked = no longer true' },
+                confidence: { type: 'number', description: '0..1' },
+                ttl_days: { type: 'number', description: 'Re-verify after this many days' },
                 improves: { type: 'string', description: 'Skill, instruction file, script or command this lesson should change; opens the lesson again' },
                 improved: { type: 'boolean', description: 'true once the lesson has been worked into what it improves' },
-                cwd: { type: 'string' }
+                cwd: { type: 'string', description: 'Workspace path (defaults to the server working directory)' }
               },
               required: ['id']
             }
@@ -475,7 +478,7 @@ async function handle(msg) {
           {
             name: 'retro',
             description: 'List the open lessons of this workspace, grouped by the skill, script or command each should improve, with their linked files and symbols. For each one, edit the target so the mistake cannot repeat, then call update_fact with improved=true; revoke a lesson that proves wrong.',
-            inputSchema: { type: 'object', properties: { cwd: { type: 'string' } } }
+            inputSchema: { type: 'object', properties: { cwd: { type: 'string', description: 'Workspace path (defaults to the server working directory)' } } }
           },
           {
             name: 'check_drift',
@@ -484,25 +487,29 @@ async function handle(msg) {
               type: 'object',
               properties: {
                 ids: { type: 'array', items: { type: 'number' }, description: 'Specific facts to verify (default: all active)' },
-                cwd: { type: 'string' }
+                cwd: { type: 'string', description: 'Workspace path (defaults to the server working directory)' }
               }
             }
           },
           {
             name: 'workspace_symbols',
-            description: 'Find indexed functions, types, and other symbols in this workspace.',
+            description: 'Find where code is defined, instead of grepping or opening files. Two uses: query = part of a function, type or method name finds its definitions anywhere; path_prefix = one file outlines that file. Results are grouped by file; each symbol has its id, line range, signature and first doc words. Then read only those lines, or pass the id to inspect_symbol for callers. The index refreshes itself. Covers JavaScript, TypeScript, Vue, Python, Rust, Go, C, C++, C#, HLSL, ShaderLab, shell and PostgreSQL. For text inside function bodies, use grep.',
             inputSchema: { type: 'object', properties: {
-              query: { type: 'string' }, kind: { type: 'string' }, path_prefix: { type: 'string' },
-              public_only: { type: 'boolean' }, limit: { type: 'integer', minimum: 0, maximum: 500 },
-              cwd: { type: 'string' }
+              query: { type: 'string', description: 'A name or part of one, e.g. "addUser"; words from the signature or doc comment also match' },
+              kind: { type: 'string', description: 'Only this kind: function, method, class, struct, interface, trait, enum, type, union, const or variable' },
+              path_prefix: { type: 'string', description: 'Workspace-relative folder or file, e.g. "src/store.ts"' },
+              public_only: { type: 'boolean', description: 'Leave out private symbols (default false)' },
+              limit: { type: 'integer', minimum: 0, maximum: 500, description: 'Most symbols to return (default 50)' },
+              cwd: { type: 'string', description: 'Workspace path (defaults to the server working directory)' }
             } }
           },
           {
             name: 'inspect_symbol',
-            description: 'Inspect one symbol, its signature, graph connections, imports, and attached facts.',
+            description: 'Everything around one symbol without opening files: signature and parameters, who calls it (check this before you change it), what it calls, the types it uses and is used by, inheritance, its file imports, and the facts recorded about it. callers with resolved=false match by name only and may belong to another symbol of that name. Empty lists are left out. It does not return the body: read the given line range for that.',
             inputSchema: { type: 'object', properties: {
-              symbol: { oneOf: [{ type: 'string' }, { type: 'integer' }] },
-              path: { type: 'string' }, cwd: { type: 'string' }
+              symbol: { oneOf: [{ type: 'string' }, { type: 'integer' }], description: 'Id from workspace_symbols, "Type.method", a plain name, "path/file.cs::Type.method", or "path/file.cs:120" for the symbol around that line' },
+              path: { type: 'string', description: 'Workspace-relative file, to choose between symbols of the same name' },
+              cwd: { type: 'string', description: 'Workspace path (defaults to the server working directory)' }
             }, required: ['symbol'] }
           },
           {
@@ -573,6 +580,19 @@ function invalidArguments(name, args) {
     default:
       return null;
   }
+}
+
+// Symbols grouped by file and without the fields only inspect_symbol needs:
+// an outline has to cost less than reading the file.
+function outline(symbols) {
+  const files = new Map();
+  for (const s of symbols) {
+    if (!files.has(s.path)) files.set(s.path, []);
+    const doc = s.doc_summary && (s.doc_summary.length > 100 ? `${s.doc_summary.slice(0, 100)}…` : s.doc_summary);
+    files.get(s.path).push({ id: s.id, name: s.qualified_name, kind: s.kind, lines: `${s.start_line}-${s.end_line}`,
+      ...(s.signature_text !== s.name ? { signature: s.signature_text } : {}), ...(doc ? { doc } : {}) });
+  }
+  return [...files].map(([path, list]) => ({ path, symbols: list }));
 }
 
 async function handleToolCall(id, params) {
@@ -662,9 +682,13 @@ async function handleToolCall(id, params) {
           break;
         }
 
-        const hits = facts.search(args.query, { limit, states });
+        let hits = facts.search(args.query, { limit, states }), match = 'all';
+        if (!hits.length) {
+          hits = facts.search(args.query, { limit: Math.min(limit, 5), states, anyTerm: true });
+          match = 'any';
+        }
         result = { content: [{ type: 'text', text: JSON.stringify({
-          workspace: workspace.root,
+          workspace: workspace.root, match,
           facts: hits.map(render)
         }) }] };
         break;
@@ -699,10 +723,10 @@ async function handleToolCall(id, params) {
       case 'workspace_symbols': {
         const { workspace, facts } = factsFor(args.cwd);
         ensureAstIndex(workspace);
-        result = { content: [{ type: 'text', text: JSON.stringify(queryWorkspaceSymbols(facts.db, {
+        result = { content: [{ type: 'text', text: JSON.stringify(outline(queryWorkspaceSymbols(facts.db, {
           query: args.query, kind: args.kind, path: args.path_prefix,
           publicOnly: args.public_only, limit: args.limit
-        })) }] };
+        }))) }] };
         break;
       }
       case 'inspect_symbol': {
@@ -714,20 +738,8 @@ async function handleToolCall(id, params) {
         if (detail && args.path && detail.symbol.path !== args.path) {
           throw new Error('symbol id does not belong to the requested path');
         }
-        const output = detail && {
-          ...detail,
-          params: detail.symbol.params,
-          return_type: detail.symbol.return_type,
-          doc_summary: detail.symbol.doc_summary,
-          signature_text: detail.symbol.signature_text,
-          path: detail.symbol.path,
-          start_line: detail.symbol.start_line,
-          end_line: detail.symbol.end_line,
-          signature_hash: detail.symbol.signature_hash,
-          callers: detail.callers.map(c => ({ ...c, source_path: c.path, source_symbol: c.symbol })),
-          type_references: [...detail.uses_types, ...detail.inherits],
-          imports: detail.file?.imports || []
-        };
+        const output = detail && Object.fromEntries(Object.entries(detail)
+          .filter(([, value]) => !Array.isArray(value) || value.length));
         result = { content: [{ type: 'text', text: JSON.stringify(output) }] };
         break;
       }

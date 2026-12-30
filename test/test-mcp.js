@@ -119,6 +119,11 @@ const { call, tool } = server;
   check('update_fact advertises kind, scope and evidence', ['kind', 'scope', 'evidence'].every(k => k in updateSchema),
     Object.keys(updateSchema).join(','));
 
+  const undescribed = list.result.tools.flatMap(t => [
+    ...(t.description?.length > 30 ? [] : [t.name]),
+    ...Object.entries(t.inputSchema.properties).filter(([, p]) => !p.description).map(([key]) => `${t.name}.${key}`)]);
+  check('every tool and every input says what it is for', undescribed.length === 0, undescribed.join(', '));
+
   console.log('\n2. record_fact provisions the workspace on demand');
   const rec = await tool('record_fact', {
     kind: 'decision',
@@ -137,12 +142,11 @@ const { call, tool } = server;
   const source = path.join(tmp, 'symbols.js');
   fs.writeFileSync(source, 'function greet(name) { return name; }\nfunction caller() { return greet("Ada"); }\nfunction other(x) { return x; }\nmodule.exports = { greet };\n');
   const symbols = await tool('workspace_symbols', { query: 'greet', cwd: tmp });
-  check('workspace_symbols finds the indexed function', Array.isArray(symbols) && symbols.some(s => s.name === 'greet'), JSON.stringify(symbols));
+  check('workspace_symbols finds the indexed function', Array.isArray(symbols) && symbols.some(f => f.path === 'symbols.js' && f.symbols.some(s => s.name === 'greet' && s.lines === '1-1')), JSON.stringify(symbols));
   const inspected = await tool('inspect_symbol', { symbol: 'greet', path: 'symbols.js', cwd: tmp });
   check('inspect_symbol returns signature and callers', inspected?.symbol?.signature_hash && inspected.callers.some(c => c.symbol === 'caller'), JSON.stringify(inspected));
-  check('inspect_symbol exposes inputs, output, and source connections', inspected.params?.[0]?.name === 'name' &&
-    'return_type' in inspected && inspected.callers.some(c => c.source_path === 'symbols.js') &&
-    Array.isArray(inspected.type_references) && Array.isArray(inspected.imports), JSON.stringify(inspected));
+  check('inspect_symbol exposes inputs, output, and source connections', inspected.symbol.params?.[0]?.name === 'name' &&
+    'return_type' in inspected.symbol && inspected.callers.some(c => c.path === 'symbols.js') && Array.isArray(inspected.file.imports), JSON.stringify(inspected));
   const anchored = await tool('record_fact', { kind: 'constraint', title: 'greet API', body: 'greet takes a name.',
     evidence_symbols: ['symbols.js::greet'], cwd: tmp });
   check('record_fact stores symbol evidence', anchored.evidence_symbols?.includes('symbols.js::greet'), JSON.stringify(anchored));
@@ -205,7 +209,7 @@ const { call, tool } = server;
   require(ROOT + '/ast.js').updateFileAst(partial, partialInfo.dbFile, alphaFile);
   const betaSymbols = await tool('workspace_symbols', { query: 'beta', cwd: partial });
   check('first workspace_symbols call completes a partial index',
-    betaSymbols.some(s => s.path === 'b.js' && s.name === 'beta'), JSON.stringify(betaSymbols));
+    betaSymbols.some(f => f.path === 'b.js' && f.symbols.some(s => s.name === 'beta')), JSON.stringify(betaSymbols));
   const betaDetail = await tool('inspect_symbol', { symbol: 'beta', path: 'b.js', cwd: partial });
   check('inspect_symbol sees the completed index', betaDetail?.symbol?.name === 'beta', JSON.stringify(betaDetail));
 
@@ -272,6 +276,9 @@ const { call, tool } = server;
   check('scope=all warns that borrowed facts are not local truth',
     typeof scoped.note === 'string' && /another codebase/i.test(scoped.note), scoped.note);
   check('default scope is still isolated', otherWs.facts.length === 0);
+
+  const loose = await tool('search_facts', { query: 'zebra development server port' });
+  check('search_facts falls back to any word and says so', loose.match === 'any' && loose.facts.length > 0, JSON.stringify(loose).slice(0, 300));
 
   console.log('\n9. update_fact');
   const upd = await tool('update_fact', { id: rec2.id, state: 'revoked' });

@@ -52,6 +52,9 @@ console.log('\n4. dual-form search reaches facts');
 check('abbreviated query finds verbatim fact', store.search('db cfg').some(f => f.id === id2));
 check('verbatim query finds it too', store.search('database configuration').some(f => f.id === id2));
 check('unrelated query returns nothing', store.search('quantum entanglement zebra').length === 0);
+check('anyTerm finds a fact by some of the words, the best match first',
+  store.search('zebra verbatim database configuration').length === 0 &&
+  store.search('zebra verbatim database configuration', { anyTerm: true })[0]?.id === id2);
 
 console.log('\n4a. slash abbreviations and shared FTS query forms');
 const prose = 'authentication with database because without configuration';

@@ -579,14 +579,15 @@ class FactStore {
   // caller, which is the only place that has one.
   /**
    * @param {string} query
-   * @param {{limit?: number, states?: string[], onEvidence?: EvidenceObserver}} [opts] Up to three times
+   * @param {{limit?: number, states?: string[], anyTerm?: boolean, onEvidence?: EvidenceObserver}} [opts] Up to three times
    *   `limit` candidates are checked, ranked by trust, and cut to `limit`.
    * @returns {object[]}
    */
   search(query, opts = {}) {
     const limit = opts.limit || 10;
     const states = opts.states || ['active', 'needs_review', 'proposed'];
-    const match = buildMatch(query || '');
+    let match = buildMatch(query || '');
+    if (match && opts.anyTerm) match = match.replaceAll(' AND ', ' OR ');
     const placeholders = states.map(() => '?').join(',');
 
     let rows = [];
@@ -610,7 +611,8 @@ class FactStore {
         trust: trustScore(fact, evidence),
         evidence_status: evidence
       };
-    }).sort((a, b) => b.trust - a.trust || b.lexical - a.lexical).slice(0, limit);
+    // With any term matching, relevance has to decide: most hits share only a common word.
+    }).sort((a, b) => (opts.anyTerm ? b.lexical * b.trust - a.lexical * a.trust : b.trust - a.trust) || b.lexical - a.lexical).slice(0, limit);
   }
 
   /** @param {number} [limit] @returns {object[]} */
