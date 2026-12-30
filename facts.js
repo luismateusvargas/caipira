@@ -184,6 +184,23 @@ class AstRefreshScope {
 
 // ── store ──
 
+/** @param {object[]} evidence_ranges @param {object[]} evidenceSymbols @throws {Error} When either is malformed. */
+function checkAnchors(evidence_ranges, evidenceSymbols) {
+  if (!Array.isArray(evidenceSymbols) || evidenceSymbols.some(s => !s ||
+      !nonEmptyText(s.path) || !nonEmptyText(s.qualifiedName) || !nonEmptyText(s.signatureHash))) {
+    throw new Error('evidenceSymbols must contain resolved symbols');
+  }
+  if (!Array.isArray(evidence_ranges) || evidence_ranges.some(range => !range ||
+      !nonEmptyText(range.path) || !Number.isSafeInteger(range.start_line) ||
+      !Number.isSafeInteger(range.end_line) || range.start_line < 1 ||
+      range.end_line < range.start_line)) {
+    throw new Error('evidence_ranges must contain a path and valid inclusive line range');
+  }
+  if (new Set(evidence_ranges.map(range => canonicalKey(range.path))).size !== evidence_ranges.length) {
+    throw new Error('evidence_ranges may list each file once');
+  }
+}
+
 /** Stores and verifies durable facts in one workspace database. */
 class FactStore {
   /** @param {import('better-sqlite3').Database} db @param {{machine?: string, agent?: string, root?: string}} [opts] */
@@ -207,19 +224,7 @@ class FactStore {
         (!Number.isSafeInteger(supersedes) || !this.db.prepare('SELECT id FROM facts WHERE id = ?').get(supersedes))) {
       throw new Error(`no fact to supersede with id ${supersedes}`);
     }
-    if (!Array.isArray(evidenceSymbols) || evidenceSymbols.some(s => !s ||
-        !nonEmptyText(s.path) || !nonEmptyText(s.qualifiedName) || !nonEmptyText(s.signatureHash))) {
-      throw new Error('evidenceSymbols must contain resolved symbols');
-    }
-    if (!Array.isArray(evidence_ranges) || evidence_ranges.some(range => !range ||
-        !nonEmptyText(range.path) || !Number.isSafeInteger(range.start_line) ||
-        !Number.isSafeInteger(range.end_line) || range.start_line < 1 ||
-        range.end_line < range.start_line)) {
-      throw new Error('evidence_ranges must contain a path and valid inclusive line range');
-    }
-    if (new Set(evidence_ranges.map(range => canonicalKey(range.path))).size !== evidence_ranges.length) {
-      throw new Error('evidence_ranges may list each file once');
-    }
+    checkAnchors(evidence_ranges, evidenceSymbols);
 
     const now = Date.now();
     const ttl = ttl_days !== undefined ? ttl_days : DEFAULT_TTL_DAYS[kind] ?? null;
@@ -242,18 +247,7 @@ class FactStore {
       for (const file of evidence || []) {
         this.attachEvidence(factId, file);
       }
-      for (const range of evidence_ranges) {
-        this.attachEvidence(factId, range.path);
-        this.db.prepare(`UPDATE fact_evidence SET start_line = ?, end_line = ?
-          WHERE fact_id = ? AND path = ? AND machine = ?`)
-          .run(range.start_line, range.end_line, factId, path.resolve(range.path), this.machine);
-      }
-      for (const symbol of evidenceSymbols) {
-        this.db.prepare(`INSERT INTO fact_symbol_evidence
-          (fact_id, path, qualified_name, signature_hash) VALUES (?, ?, ?, ?)`)
-          .run(factId, symbol.path, symbol.qualifiedName, symbol.signatureHash);
-        if (this.root) this.attachEvidence(factId, path.join(this.root, symbol.path));
-      }
+      this.attachAnchors(factId, evidence_ranges, evidenceSymbols);
 
       // Superseding is a state transition on the old fact, never a delete:
       // the history of what was decided and then changed is the point.
@@ -266,6 +260,22 @@ class FactStore {
     });
 
     return insert();
+  }
+
+  /** @param {number} factId @param {object[]} evidence_ranges @param {object[]} evidenceSymbols Both checked. */
+  attachAnchors(factId, evidence_ranges, evidenceSymbols) {
+    for (const range of evidence_ranges) {
+      this.attachEvidence(factId, range.path);
+      this.db.prepare(`UPDATE fact_evidence SET start_line = ?, end_line = ?
+        WHERE fact_id = ? AND path = ? AND machine = ?`)
+        .run(range.start_line, range.end_line, factId, path.resolve(range.path), this.machine);
+    }
+    for (const symbol of evidenceSymbols) {
+      this.db.prepare(`INSERT INTO fact_symbol_evidence
+        (fact_id, path, qualified_name, signature_hash) VALUES (?, ?, ?, ?)`)
+        .run(factId, symbol.path, symbol.qualifiedName, symbol.signatureHash);
+      if (this.root) this.attachEvidence(factId, path.join(this.root, symbol.path));
+    }
   }
 
   /** @param {number} factId @param {string} filePath @returns {void} */
@@ -309,6 +319,8 @@ class FactStore {
       throw new Error('evidence must be an array of file paths');
     }
 
+    checkAnchors(changes.evidence_ranges ?? [], changes.evidenceSymbols ?? []);
+
     if (changes.improves !== undefined && !nonEmptyText(changes.improves)) throw new Error('improves must be non-empty text');
     if (changes.improved !== undefined && typeof changes.improved !== 'boolean') throw new Error('improved must be true or false');
     if (changes.improved && !changes.improves && !fact.improves) throw new Error('this fact names nothing to improve');
@@ -318,7 +330,8 @@ class FactStore {
     for (const key of allowed) {
       if (changes[key] !== undefined) { sets.push(`${key} = ?`); values.push(changes[key]); }
     }
-    if (sets.length === 0 && changes.evidence === undefined && changes.improved === undefined) return fact;
+    if (sets.length === 0 && [changes.evidence, changes.evidence_ranges, changes.evidenceSymbols, changes.improved]
+      .every(value => value === undefined)) return fact;
 
     const now = Date.now();
     // A new target opens the lesson again.
@@ -331,8 +344,31 @@ class FactStore {
       this.db.prepare(`UPDATE facts SET ${sets.join(', ')} WHERE id = ?`).run(...values);
       if (Array.isArray(changes.evidence)) {
         this.db.prepare('DELETE FROM fact_evidence WHERE fact_id = ? AND machine = ?').run(id, this.machine);
-        for (const file of changes.evidence) this.attachEvidence(id, file);
       }
+      if (changes.evidenceSymbols) {
+        // A symbol's file was linked with it; left behind, any edit of it would flag the fact.
+        for (const old of fact.symbol_evidence) {
+          if (this.root) {
+            this.db.prepare('DELETE FROM fact_evidence WHERE fact_id = ? AND machine = ? AND path = ? AND start_line IS NULL')
+              .run(id, this.machine, path.join(this.root, old.path));
+          }
+        }
+        this.db.prepare('DELETE FROM fact_symbol_evidence WHERE fact_id = ?').run(id);
+      }
+      if (changes.evidence_ranges) {
+        this.db.prepare('DELETE FROM fact_evidence WHERE fact_id = ? AND machine = ? AND start_line IS NOT NULL')
+          .run(id, this.machine);
+        // A symbol kept from before still needs its file.
+        if (this.root && !changes.evidenceSymbols && !changes.evidence) {
+          const linked = new Set(this.get(id).evidence.map(e => e.path));
+          for (const { path: relPath } of fact.symbol_evidence) {
+            const file = path.join(this.root, relPath);
+            if (!linked.has(file)) this.attachEvidence(id, file);
+          }
+        }
+      }
+      for (const file of changes.evidence || []) this.attachEvidence(id, file);
+      this.attachAnchors(id, changes.evidence_ranges || [], changes.evidenceSymbols || []);
 
       // Explicit activation re-baselines evidence even when the stored state
       // was already active and the underlying files had changed.

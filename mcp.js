@@ -463,6 +463,12 @@ async function handle(msg) {
                 summary: { type: 'string', description: 'The one line future sessions see' },
                 scope: { type: 'string', description: 'Sub-path this fact applies to' },
                 evidence: { type: 'array', items: { type: 'string' }, description: 'Replaces this machine\'s evidence files; each is re-fingerprinted' },
+                evidence_ranges: { type: 'array', items: { type: 'object', properties: {
+                  path: { type: 'string', description: 'Absolute source file path' },
+                  start_line: { type: 'integer', minimum: 1 }, end_line: { type: 'integer', minimum: 1 }
+                }, required: ['path', 'start_line', 'end_line'] },
+                description: 'Replaces the linked line ranges; [] removes them' },
+                evidence_symbols: { type: 'array', items: { type: 'string' }, description: 'Replaces the linked symbols and their files, as path::qualified_name or path:line; [] removes them' },
                 state: { type: 'string', enum: ['active', 'needs_review', 'superseded', 'revoked', 'proposed'], description: 'active = checked again and still true, which clears a drift warning; revoked = no longer true' },
                 confidence: { type: 'number', description: '0..1' },
                 ttl_days: { type: 'number', description: 'Re-verify after this many days' },
@@ -548,7 +554,9 @@ function invalidArguments(name, args) {
     case 'timeline':
       return nonEmptyString(args.session_id) ? null : 'Missing required parameter: session_id';
     case 'update_fact':
-      return Number.isInteger(args.id) ? null : 'id must be an integer fact id';
+      if (!Number.isInteger(args.id)) return 'id must be an integer fact id';
+      // The evidence fields are those of record_fact.
+      // falls through
     case 'record_fact':
       if (args.evidence_symbols !== undefined &&
           (!Array.isArray(args.evidence_symbols) || !args.evidence_symbols.every(nonEmptyString))) {
@@ -580,6 +588,16 @@ function invalidArguments(name, args) {
     default:
       return null;
   }
+}
+
+// What a saved fact now rests on, so the caller sees whether its evidence was taken.
+function evidenceOf(fact) {
+  return {
+    evidence: fact.evidence.map(e => e.path),
+    evidence_ranges: fact.evidence.filter(e => e.start_line !== null)
+      .map(e => ({ path: e.path, start_line: e.start_line, end_line: e.end_line })),
+    evidence_symbols: fact.symbol_evidence.map(e => `${e.path}::${e.qualified_name}`)
+  };
 }
 
 // Symbols grouped by file and without the fields only inspect_symbol needs:
@@ -644,10 +662,7 @@ async function handleToolCall(id, params) {
         const saved = facts.get(factId);
         result = { content: [{ type: 'text', text: JSON.stringify({
           id: factId, workspace: workspace.root, db: workspace.dbFile,
-          state: saved.state, evidence: saved.evidence.map(e => e.path),
-          evidence_ranges: saved.evidence.filter(e => e.start_line !== null)
-            .map(e => ({ path: e.path, start_line: e.start_line, end_line: e.end_line })),
-          evidence_symbols: saved.symbol_evidence.map(e => `${e.path}::${e.qualified_name}`)
+          state: saved.state, ...evidenceOf(saved)
         }) }] };
         break;
       }
@@ -694,10 +709,11 @@ async function handleToolCall(id, params) {
         break;
       }
       case 'update_fact': {
-        const { facts } = factsFor(args.cwd);
-        const updated = facts.update(args.id, args);
+        const { workspace, facts } = factsFor(args.cwd);
+        const evidenceSymbols = args.evidence_symbols && resolveSymbolEvidence(workspace, facts.db, args.evidence_symbols);
+        const updated = facts.update(args.id, { ...args, evidenceSymbols });
         result = { content: [{ type: 'text', text: JSON.stringify({
-          id: updated.id, state: updated.state, updated_at: updated.updated_at
+          id: updated.id, state: updated.state, updated_at: updated.updated_at, ...evidenceOf(updated)
         }) }] };
         break;
       }

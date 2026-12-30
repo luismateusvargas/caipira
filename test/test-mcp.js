@@ -197,6 +197,23 @@ const { call, tool } = server;
     fs.unlinkSync(alias);
     check('line evidence recorded through a symlink is linked too', seen.facts.some(f => f.fact_id === aliased.id), JSON.stringify(seen.facts));
   }
+  const moved = await tool('record_fact', { kind: 'decision', title: 'moved evidence', body: 'Starts on greet.',
+    evidence_symbols: ['symbols.js::greet'], cwd: tmp });
+  const relinked = await tool('update_fact', { id: moved.id, evidence_symbols: ['symbols.js::caller'], cwd: tmp });
+  check('update_fact replaces the linked symbols', JSON.stringify(relinked.evidence_symbols) === '["symbols.js::caller"]' &&
+    relinked.evidence.length === 1, JSON.stringify(relinked));
+  const both = await tool('update_fact', { id: moved.id, evidence_ranges: [{ path: source, start_line: 2, end_line: 2 }], cwd: tmp });
+  check('update_fact sets line ranges and keeps the symbols', both.evidence_ranges[0]?.start_line === 2 &&
+    both.evidence_symbols.length === 1, JSON.stringify(both));
+  const noRange = await tool('update_fact', { id: moved.id, evidence_ranges: [], cwd: tmp });
+  check('removing the ranges keeps the symbol and its file', noRange.evidence_ranges.length === 0 &&
+    noRange.evidence_symbols.length === 1 && noRange.evidence.length === 1, JSON.stringify(noRange));
+  const badSymbol = await tool('update_fact', { id: moved.id, evidence_symbols: ['symbols.js::nope'], title: 'changed', cwd: tmp });
+  const badRange = await tool('update_fact', { id: moved.id, evidence_ranges: [{ path: source, start_line: 3, end_line: 1 }], cwd: tmp });
+  const bare = await tool('update_fact', { id: moved.id, evidence_symbols: [], cwd: tmp });
+  check('wrong evidence is refused and changes nothing', /symbol not found/.test(badSymbol.__error) && /line ranges/.test(badRange.__error) &&
+    !bare.__error, JSON.stringify([badSymbol, badRange]));
+  check('an empty list removes the symbols and their file', bare.evidence_symbols.length === 0 && bare.evidence.length === 0, JSON.stringify(bare));
   const callerRange = await tool('record_fact', { kind: 'decision', title: 'caller line',
     body: 'The second line calls greet.', evidence_ranges: [{ path: source, start_line: 2, end_line: 2 }], cwd: tmp });
   const isolatedRange = await tool('inspect_symbol', { symbol: 'greet', path: 'symbols.js', cwd: tmp });
