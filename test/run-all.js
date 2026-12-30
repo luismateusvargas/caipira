@@ -23,7 +23,7 @@ let failed = 0;
 for (const suite of SUITES) {
   process.stdout.write(`\n===== ${suite} =====\n`);
   try {
-    const out = execFileSync(NODE, [path.join(__dirname, `${suite}.js`)], { encoding: 'utf8', env: ENV });
+    const out = execFileSync(NODE, [path.join(__dirname, `${suite}.js`)], { encoding: 'utf8', env: ENV, timeout: 600000 });
 
     const summary = out.trim().split('\n').filter(l => /passed,/.test(l)).pop();
     process.stdout.write((summary || out).trim() + '\n');

@@ -1280,7 +1280,9 @@ async function remainingChecks() {
   } finally {
     if (child.exitCode === null) {
       const exited = new Promise(resolve => child.once('exit', resolve));
-      child.kill('SIGTERM');
+      // Killing cmd.exe alone leaves the explorer running and its pipes open.
+      if (IS_WINDOWS) spawnSync('taskkill', ['/pid', String(child.pid), '/t', '/f']);
+      else child.kill('SIGTERM');
       await exited;
     }
   }
