@@ -104,10 +104,10 @@ const { call, tool } = server;
 (async () => {
   const initialized = await call('initialize', INITIALIZE);
   check('initialize advertises the package version', initialized.result.serverInfo.version === require('../package.json').version);
+  check('initialize explains facts, drift and symbol tools', ['record_fact', 'check_drift', 'workspace_symbols', 'inspect_symbol']
+    .every(name => initialized.result.instructions.includes(name)), initialized.result.instructions);
   const discovered = await call('server/discover', {});
-  check('discovery advertises the package version', discovered.result._meta['io.modelcontextprotocol/serverInfo'].version === require('../package.json').version);
-  check('discovery explains facts, drift and symbol tools', ['record_fact', 'check_drift', 'workspace_symbols', 'inspect_symbol']
-    .every(name => discovered.result.instructions.includes(name)), discovered.result.instructions);
+  check('discovery is refused so that newer clients fall back to initialize', discovered.error?.code === -32601, JSON.stringify(discovered));
 
   console.log('\n1. tools are advertised');
   const list = await call('tools/list', {});

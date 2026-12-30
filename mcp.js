@@ -338,26 +338,14 @@ async function handle(msg) {
       respond(id, {});
       break;
 
-    case 'server/discover':
-      respond(id, {
-        resultType: 'complete',
-        supportedVersions: ['2024-11-05'],
-        capabilities: { tools: {} },
-        _meta: {
-          'io.modelcontextprotocol/serverInfo': {
-            name: 'caipira',
-            version
-          }
-        },
-        instructions: 'Caipira provides local cross-session memory search, observations and session timelines; durable facts (record_fact, search_facts, update_fact); drift detection (check_drift); lessons that should improve a skill or script (retro); and AST symbol tools (workspace_symbols, inspect_symbol).'
-      });
-      break;
-
+    // server/discover belongs to MCP 2026-07-28. It must stay an unknown method
+    // here: that error is what sends newer clients back to initialize.
     case 'initialize':
       respond(id, {
         protocolVersion: '2024-11-05',
         capabilities: { tools: {} },
-        serverInfo: { name: 'caipira', version }
+        serverInfo: { name: 'caipira', version },
+        instructions: 'Caipira provides local cross-session memory search, observations and session timelines; durable facts (record_fact, search_facts, update_fact); drift detection (check_drift); lessons that should improve a skill or script (retro); and AST symbol tools (workspace_symbols, inspect_symbol).'
       });
       break;
 
