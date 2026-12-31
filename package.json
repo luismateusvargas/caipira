@@ -1,6 +1,6 @@
 {
   "name": "@luismateusvargas/caipira",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "description": "Shared local memory for Claude Code, Codex, and Antigravity that flags facts when the code behind them changes.",
   "keywords": [
     "mcp",
