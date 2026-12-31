@@ -6,3 +6,4 @@ experiments/*
 *.db*
 explore-ui/dist/
 /CLAUDE.md
+docs/launch.md
