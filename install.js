@@ -376,7 +376,7 @@ function deployRuntime() {
   }
   const files = ['mcp.js', 'store.js', 'facts.js', 'inject.js', 'ast.js', 'runtime.js', 'workspace.js',
     'migrate.js', 'compress.js', 'errors.js', 'explore-server.js', 'hooks/universal-hook.js',
-    'install.js', 'bin/caipira-cli.js', 'caipira.sh', 'caipira.cmd', 'runtime/package.json', 'runtime/package-lock.json']
+    'skills/caipira/SKILL.md', 'install.js', 'bin/caipira-cli.js', 'caipira.sh', 'caipira.cmd', 'runtime/package.json', 'runtime/package-lock.json']
     .map(rel => ({ source: path.join(ROOT, rel), rel }));
   const ui = 'explore-ui/dist';
   if (fs.existsSync(path.join(ROOT, ui, 'index.html'))) files.push({ source: path.join(ROOT, ui), rel: ui });

@@ -38,6 +38,10 @@ let ctx = r.hookSpecificOutput && r.hookSpecificOutput.additionalContext;
 check('uses hookSpecificOutput', Boolean(ctx), JSON.stringify(r).slice(0, 120));
 check('hookEventName correct', r.hookSpecificOutput.hookEventName === 'SessionStart');
 check('keeps caipira startup instruction', ctx.includes('shared local-first cross-agent memory'));
+const skillBody = require('fs').readFileSync(ROOT + '/skills/caipira/SKILL.md', 'utf8').split(/^---$/m).slice(2).join('---').trim();
+check('gives the whole skill at session start, without its frontmatter', skillBody.length > 1000 && ctx.startsWith(skillBody) && !ctx.includes('description: '));
+const compacted = run('claude-code', 'SessionStart', { session_id: 'hooktest-1', cwd: WS, source: 'compact' });
+check('gives the skill again after a compaction', compacted.hookSpecificOutput?.additionalContext.startsWith(skillBody));
 check('advertises built-in symbol tools', ctx.includes('workspace_symbols') && ctx.includes('inspect_symbol'));
 check('does not advertise Madar', !ctx.includes('Madar'));
 
@@ -795,6 +799,21 @@ console.log('\n23. native dependency and process failures always acknowledge and
   fs.rmSync(scratch, { recursive: true, force: true });
 }
 
+console.log('\nA missing skill file never blocks a session');
+{
+  const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-noskill-'));
+  for (const file of fs.readdirSync(ROOT).filter(name => name.endsWith('.js'))) fs.copyFileSync(path.join(ROOT, file), path.join(copy, file));
+  for (const file of ['package.json', 'hooks/universal-hook.js']) {
+    fs.mkdirSync(path.dirname(path.join(copy, file)), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, file), path.join(copy, file));
+  }
+  const child = require('child_process').spawnSync(process.execPath, [path.join(copy, 'hooks/universal-hook.js'), '--client', 'codex', '--event', 'session-start'],
+    { input: JSON.stringify({ session_id: 'noskill', cwd: WS }), encoding: 'utf8', env: process.env });
+  const text = JSON.parse(child.stdout).hookSpecificOutput?.additionalContext || '';
+  check('falls back to a short instruction and exits 0', child.status === 0 && text.includes('Before a task: search_facts'), child.stderr.slice(0, 200));
+  fs.rmSync(copy, { recursive: true, force: true });
+}
+
 console.log('\nStartup context fits what Claude Code and Codex show the model');
 {
   const { STARTUP_BUDGET_BYTES } = require(ROOT + '/inject.js');
@@ -814,6 +833,8 @@ console.log('\nStartup context fits what Claude Code and Codex show the model');
     const text = run(client, 'SessionStart', { session_id: `size-${client}`, cwd: dir }).hookSpecificOutput.additionalContext;
     const size = Buffer.byteLength(text);
     check(`${client} startup message stays within ${STARTUP_BUDGET_BYTES} bytes`, size <= STARTUP_BUDGET_BYTES && size > STARTUP_BUDGET_BYTES - 1000, size);
+    check(`${client} spells a drifted fact out once and flags it in both places`,
+      [0, 1, 2, 3, 4].filter(i => text.split('ç'.repeat(900)).length - 1 > 0 && new RegExp(`^- \\[gotcha#\\d+\\] drifted ${i} .*NEEDS REVIEW`, 'm').test(text)).length === 1);
     check(`${client} keeps facts, symbols and the drift notice`, text.includes('the short standing fact') &&
       /^- ação\.js::função\d+ /m.test(text) && text.includes('more public symbols omitted') && text.includes('evidence changed — resolve'));
   }

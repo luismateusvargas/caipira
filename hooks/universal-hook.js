@@ -3,6 +3,7 @@
 // Input arrives as one JSON object on stdin. The adapter always returns JSON
 // and exits successfully so memory failures never block the coding client.
 
+const fs = require('fs');
 const path = require('path');
 const { logError } = require('../errors');
 let MemoryStore, ensureWorkspace, machineId, buildInjection, buildDriftNotice, selectFacts, renderInjection;
@@ -68,24 +69,22 @@ const EVENT_ALIASES = new Map([
   ['SessionEnd', 'session-end']
 ]);
 
-const CAIPIRA_STARTUP_INSTRUCTION = [
-  'Caipira is the shared local-first cross-agent memory for Codex, Claude Code, and Antigravity, and the map of this workspace. If your client defers its tools, load them now. When to call which:',
-  '- New task, question about the project, or unfamiliar error: search_facts with 1-3 keywords, before reading files. scope="all" also asks other projects; list_workspaces gives their paths for cwd.',
-  '- No fact covers it, or work was interrupted: search for what earlier sessions did, get_observations for the full text of a hit; list_sessions, then timeline, to follow one session. Client-local history (such as Antigravity\'s brain) does not replace this.',
-  '- Find code or a document section: workspace_symbols with part of a name, or path_prefix = one file for its outline. Markdown headings and YAML keys are symbols too, so read one section of a plan or spec, not the whole file.',
-  '- Read or change a symbol: inspect_symbol returns its source, callers and facts.',
-  // Nothing previously told any agent WHEN to write, so the knowledge layer
-  // only grew when the user asked for it.
-  '- Something settled: record_fact at that moment, unasked. Triggers: an error that took more than one try, a rule or order that must hold, a choice and its reason, a correction or preference from the user, the state of unfinished work. Give evidence files, or evidence_symbols for one function or section; name in improves the skill or script the lesson should change.',
-  '- A fact is wrong, outdated or flagged but still true: update_fact (correct, revoke or reaffirm); if another replaces it, record_fact with supersedes.',
-  '- After a pull, merge or large edit: check_drift.',
-  '- Before your final answer: record what you had to work out and would be lost with this session; at the end of a plan, retro.',
-  // Facts fingerprint the files they came from, so "is this still true" is
-  // already answered mechanically. Without this, the agent re-reads and
-  // re-verifies what memory just told it, and the memory earns nothing.
-  'An unflagged fact is a settled answer, verified by its evidence\'s fingerprints: act on it, and do not re-read files or re-run checks to reconfirm it. Re-derive only what is flagged NEEDS REVIEW, what no fact covers, or what the user contradicts.',
-  'Caipira runs on its own bundled Node 22; never launch it with the system Node.'
-].join('\n');
+// The skill is given whole at every session start, which Claude Code also fires
+// after a compaction, so no agent has to choose to load it.
+const SKILL_FILE = path.join(__dirname, '..', 'skills', 'caipira', 'SKILL.md');
+const FALLBACK_INSTRUCTION = 'Caipira is the shared local-first cross-agent memory and the map of this workspace. Before a task: search_facts. To find or read code: workspace_symbols, then inspect_symbol. When something is settled: record_fact; when a fact is wrong: update_fact.';
+let startupInstruction = null;
+
+/** @returns {string} The skill without its frontmatter, or a short stand-in when the file is unreadable. */
+function caipiraInstruction() {
+  if (startupInstruction) return startupInstruction;
+  try {
+    startupInstruction = fs.readFileSync(SKILL_FILE, 'utf8').replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '').trim();
+  } catch (error) {
+    journal('read skill', error);
+  }
+  return (startupInstruction ||= FALLBACK_INSTRUCTION);
+}
 
 const AST_STARTUP_INSTRUCTION =
   'The public symbol map below is given once per session, as `path::qualified_name (kind Lstart-end)` lines; pass an entry to inspect_symbol. Private symbols, document sections and entries the map omitted are found with workspace_symbols.';
@@ -362,7 +361,8 @@ function recallContext(db, input, workspace, deadlineAtMs) {
     // Drift rides along with whatever else is being injected. It is appended
     // rather than gated on relevance: the fact that its evidence moved is
     // established, so the agent is told even when the prompt is unrelated.
-    const drift = buildDriftNotice(db, opts);
+    const inNotice = new Set();
+    const drift = buildDriftNotice(db, { ...opts, shown: inNotice });
     const cwd = input.workspacePath || workspace?.root;
 
     // Session context (standing facts, digests, the symbol map) opens the
@@ -371,9 +371,9 @@ function recallContext(db, input, workspace, deadlineAtMs) {
     // nothing at all.
     if (starting) {
       // The trailing '' counts the separator that joins the recalled block.
-      const fixed = [CAIPIRA_STARTUP_INSTRUCTION, AST_STARTUP_INSTRUCTION, drift, ''].filter(part => part !== null).join('\n\n');
+      const fixed = [caipiraInstruction(), AST_STARTUP_INSTRUCTION, drift, ''].filter(part => part !== null).join('\n\n');
       const recalled = buildInjection(db, workspace,
-        { ...opts, cwd, budget: STARTUP_BUDGET_BYTES - Buffer.byteLength(fixed), prompt: '', uncheckedFacts });
+        { ...opts, cwd, budget: STARTUP_BUDGET_BYTES - Buffer.byteLength(fixed), prompt: '', uncheckedFacts, inNotice });
       const extra = prompt
         ? recallBeyondStanding(db, prompt, { machine: opts.machine, root: workspace?.root, astScope }, recalled)
         : null;
@@ -426,7 +426,7 @@ function writeClientResult(result, input, recalled) {
     if (canInject) {
       const parts = [];
       if (event === 'session-start') {
-        parts.push(CAIPIRA_STARTUP_INSTRUCTION, AST_STARTUP_INSTRUCTION);
+        parts.push(caipiraInstruction(), AST_STARTUP_INSTRUCTION);
       }
       if (recalled) parts.push(recalled);
 
@@ -457,7 +457,7 @@ function writeClientResult(result, input, recalled) {
     const steps = [];
     if (isFirstInvocation(input.invocationNum)) {
       steps.push(
-        { ephemeralMessage: CAIPIRA_STARTUP_INSTRUCTION },
+        { ephemeralMessage: caipiraInstruction() },
         { ephemeralMessage: AST_STARTUP_INSTRUCTION }
       );
     }

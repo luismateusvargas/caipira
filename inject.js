@@ -42,6 +42,8 @@ const MAX_BUDGET_BYTES = 64000;
 // at most MAX_STANDING_FACTS of them; buildStandingInjection shows as many.
 const STANDING_CANDIDATES = 40;
 const MAX_STANDING_FACTS = 8;
+// Long standing facts leave at least this many bytes of the startup message to the symbol map.
+const SYMBOL_RESERVE_BYTES = 800;
 const RECENT_SESSION_DIGESTS = 2;
 const DRIFT_NOTICE_LIMIT = 5;
 const DRIFT_NOTICE_BYTES = 3000;
@@ -510,9 +512,10 @@ function rankedFacts(db, workspace, opts, place) {
  * @param {object} db Open workspace database.
  * @param {{root: string}} workspace Resolved workspace.
  * @param {{cwd?: string, budget?: number, prompt?: string, machine?: string, astScope?: AstRefreshScope,
- *   uncheckedFacts?: ReadonlySet<number>, onFailure?: RecallFailureHandler}} [opts]
+ *   uncheckedFacts?: ReadonlySet<number>, inNotice?: ReadonlySet<number>, onFailure?: RecallFailureHandler}} [opts]
  *   budget defaults to PROMPT_BUDGET_BYTES and is capped at MAX_BUDGET_BYTES. uncheckedFacts are the
  *   facts the caller's verification left with unchecked evidence; standing facts among them are flagged.
+ *   inNotice are those the drift notice spells out; they are listed by title.
  * @returns {string|null} null when there is nothing to say.
  */
 function buildInjection(db, workspace, opts = {}) {
@@ -537,17 +540,21 @@ function buildInjection(db, workspace, opts = {}) {
 
   const blocks = [];
   let used = 0;
-  const add = line => {
+  const add = (line, reserve = 0) => {
     const candidate = blocks.length ? `\n${line}` : line;
     const size = byteLength(candidate);
-    if (used + size > budget) return false;
+    if (used + size > budget - reserve) return false;
     blocks.push(line);
     used += size;
     return true;
   };
   if (facts.length) {
     add(opts.prompt ? 'Caipira recalled facts:' : 'Caipira standing facts for this workspace:');
-    for (const fact of facts.slice(0, MAX_STANDING_FACTS)) add(factLine(fact, fact.stale, fact.unchecked));
+    for (const fact of facts.slice(0, MAX_STANDING_FACTS)) {
+      // The drift notice in the same message has its full text.
+      add(factLine(opts.inNotice?.has(fact.id) ? { ...fact, summary: fact.title } : fact, fact.stale, fact.unchecked),
+        !opts.prompt && budget >= STARTUP_BUDGET_BYTES / 4 ? SYMBOL_RESERVE_BYTES : 0);
+    }
   }
   if (!opts.prompt) {
     const sessions = attempt('session digests', () => db.prepare(`SELECT summary FROM sessions
@@ -570,7 +577,7 @@ function buildInjection(db, workspace, opts = {}) {
 // injected is worse than one nobody recorded.
 /**
  * @param {object} db Open workspace database.
- * @param {{limit?: number, onFailure?: RecallFailureHandler}} [opts]
+ * @param {{limit?: number, onFailure?: RecallFailureHandler, shown?: Set<number>}} [opts] `shown` collects the ids listed.
  * @returns {string|null} null when nothing drifted or the facts cannot be read (reported).
  */
 function buildDriftNotice(db, opts = {}) {
@@ -591,6 +598,7 @@ function buildDriftNotice(db, opts = {}) {
       if (used + byteLength(line) > DRIFT_NOTICE_BYTES) continue;
       used += byteLength(line);
       lines.push(line);
+      if (opts.shown) opts.shown.add(row.id);
     }
     if (lines.length === 1) return null;
     lines.push('For each: if it still holds, reaffirm it via update_fact; if the change made it wrong, update_fact with the correction, or revoke it and record_fact the replacement with supersedes.');

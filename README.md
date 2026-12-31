@@ -171,7 +171,7 @@ Run via `~/.caipira/caipira.sh <command>` on Linux/macOS or `caipira.cmd <comman
 
 ### MCP Tools
 
-Once registered, Caipira exposes **12 tools** to your coding agent over MCP:
+Once registered, Caipira exposes **12 tools** to your coding agent over MCP. Every tool except `list_workspaces` takes an optional `cwd`, the path of the workspace to ask (default: the server's working directory):
 
 #### Knowledge Layer (Facts)
 - **`record_fact`**: Record a durable workspace fact (`kind`: `'decision' | 'constraint' | 'preference' | 'status' | 'gotcha'`, `title`, `body`, optional `summary`, `evidence` array of file paths, `evidence_symbols` array of symbol selectors like `"src/store.ts::UserStore.addUser"`, `evidence_ranges` array of `{ path, start_line, end_line }`, `scope`, `confidence` `0..1`, `ttl_days`, `supersedes`, `improves`).
@@ -179,11 +179,11 @@ Once registered, Caipira exposes **12 tools** to your coding agent over MCP:
 - **`update_fact`**: Revise a fact in place (`kind`, `title`, `body`, `summary`, `scope`, `evidence`, `evidence_symbols`, `evidence_ranges`, `confidence`, `ttl_days`, `improves`, `improved`) or transition its `state` (`'active' | 'needs_review' | 'superseded' | 'revoked' | 'proposed'`). Setting `state: 'active'` re-baselines local file and symbol evidence fingerprints and renews TTL verification. Each evidence field replaces what was linked before.
 - **`retro`**: List the lessons whose `improves` target (a skill, script or command, set with `record_fact`) has not been changed yet, grouped by target and with their linked files and symbols. After editing the target, close the lesson with `update_fact` and `improved: true`.
 - **`check_drift`**: Re-verify active facts against their on-disk evidence files and AST symbol signatures (`stat` + `sha256` + `signature_hash` + `ttl_days`) and return only the drifted facts alongside `files_to_reread`.
-- **`list_workspaces`**: List all registered workspaces in `master.db` with their root paths, database files, and last-seen timestamps.
+- **`list_workspaces`**: List all registered workspaces in `master.db` with their root paths, database files, and last-seen timestamps. Pass a root as `cwd` to any other tool to ask that project.
 
 #### Structural Code Intelligence Layer (AST Symbols)
-- **`workspace_symbols`**: Find definitions by `query` (FTS5 over name, qualified name, signature, and docstring) or outline one file or folder with `path_prefix`, filtered by `kind`, `public_only`, and `limit`. Results are grouped by file with each symbol's id, line range, signature, and first doc words. The index is synced at every call.
-- **`inspect_symbol`**: Get a symbol's source code, contract and relationships without opening the file. `symbol` is an id, `"path/to/file.ts::Qualified.name"`, `"path/to/file.ts:line"`, or a name, optionally narrowed by `path`. Returns the signature, `params`, `return_type`, `doc_summary`, `callers`, `callees`, type use, inheritance, file imports, and anchored `facts` with live `evidence_status`; empty lists are left out. The source follows as a second, plain-text block (`path:first-last`, then the lines on disk), cut at 200 lines or 9,000 characters with a note naming the missing lines; `source: false` leaves it out.
+- **`workspace_symbols`**: Find definitions by `query` (FTS5 over name, qualified name, signature, and docstring) or outline one file or folder with `path_prefix`, filtered by `kind`, `public_only`, and `limit`. The answer is `{files}`, with `not_shown` (the exact number of further matches) and a `hint` when the limit cut it; `search` (`{results}`), `list_sessions` (`{sessions}`), `timeline` (`{observations}`) and `search_facts` do the same, and `inspect_symbol` gives `not_shown` per list. Results are grouped by file with each symbol's id, line range, signature, and first doc words. The index is synced at every call.
+- **`inspect_symbol`**: Get a symbol's source code, contract and relationships without opening the file. `symbol` is an id, `"path/to/file.ts::Qualified.name"`, `"path/to/file.ts:line"`, or a name, optionally narrowed by `path`. Returns the signature, `params`, `return_type`, `doc_summary`, `callers`, `callees`, type use, inheritance, file imports, and anchored `facts` with live `evidence_status`; empty lists are left out. `source` comes last in the same JSON object (`path:first-last`, then the lines on disk), cut at 200 lines or 9,000 characters with a note naming the missing lines; `source: false` leaves it out.
 
 #### Episodic Layer (Observations & Sessions)
 - **`search`**: Hybrid FTS5 BM25 + 384-dim cosine similarity search over session observations and session digests (with automatic substring `LIKE` fallback).
@@ -198,6 +198,8 @@ Any text wrapped in `<private>...</private>` inside prompts, tool outputs, or su
 ```text
 Connected to staging DB with token <private>sk-live-secret</private>.
 ```
+
+In a fact the secret is removed too, but the tag stays as `<private>redacted</private>`, so whoever reads the fact in `caipira explore` sees that something was redacted. A fact with an unclosed `<private>` is refused.
 
 ---
 
@@ -247,6 +249,7 @@ Caipira separates **what happened** from **what is currently true**:
 
 ### 4. Fail-Open Cross-Client Lifecycle Adapter (`hooks/universal-hook.js`)
 - A single hook adapter handles lifecycle payloads for Claude Code, Codex, and Antigravity (`SessionStart`, `UserPromptSubmit`, `PostToolUse`, `PreInvocation`, `PostInvocation`, `Stop`, `SessionEnd`).
+- **The skill is always there**: every session starts with [`skills/caipira/SKILL.md`](skills/caipira/SKILL.md), which teaches when to call which tool and what an answer proves. `caipira install` deploys it and the session-start hook gives it whole, so no agent has to load it; Claude Code fires that hook again after a compaction. It is the only copy of these instructions: edit it there.
 - **Once-per-session context**: `SessionStart` (Claude Code, Codex) and the first `PreInvocation` (Antigravity) incrementally sync the workspace AST index (`caipira-ast index`, 5 s timeout), re-verify every fact, and inject standing facts, recent session digests, and the global public symbol map once. If `caipira-ast` is missing, times out, or fails, the hook logs to stderr and injects from the existing index; a sync that could not read some paths keeps their previous symbols and logs a bounded warning. `UserPromptSubmit` injects only prompt-matched facts and drift notices.
 - **Bounded startup**: All parser work for recall — the sync, then any per-file re-index an evidence check needs (2 s each, at most once per file per run) — ends within 9 s of the hook starting, below the 15 s hook timeout the installer registers. After a parser timeout or a missing parser nothing more is spawned, and symbol evidence that could not be re-checked keeps its fact from counting as verified: in standing, prompt, and Antigravity first-step recall it is marked `(NEEDS REVIEW — symbol evidence could not be checked)`.
 - **Real-time AST delta & blast-radius reminders**: On `PostToolUse` file writes (`Edit`, `Write`, `edit_file`, `write_file`, `MultiEdit`, `apply_patch`), Caipira runs `caipira-ast update-file` (<50 ms). When a modified or removed symbol's signature changes and has callers or anchored facts, the hook emits a concise model-visible reminder (`hookSpecificOutput.additionalContext` / `injectSteps`) showing the before/after signature, affected callers, and facts moved to `needs_review`.
@@ -323,8 +326,8 @@ Releases are cut from an annotated `vX.Y.Z` tag. Set the same version in `packag
 
 ```sh
 # --cleanup=whitespace keeps Markdown headings (lines starting with #) in the notes.
-git tag -a --cleanup=whitespace -F release-notes.md v2.4.0
-git push origin master v2.4.0
+git tag -a --cleanup=whitespace -F release-notes.md v2.5.0
+git push origin master v2.5.0
 ```
 
 The tag runs `.github/workflows/release.yml`:
@@ -339,7 +342,7 @@ npm accepts a trusted publisher only for a package that already exists, so the f
 
 ```sh
 # Download the run's `release` artifact, then publish its tarball once (prompts for 2FA):
-npm publish luismateusvargas-caipira-2.4.0.tgz --access public
+npm publish luismateusvargas-caipira-2.5.0.tgz --access public
 # Trust this repository's release workflow for later releases (npm 11.15.0+, 2FA):
 npm trust github @luismateusvargas/caipira --file release.yml --repo luismateusvargas/caipira --allow-publish
 ```

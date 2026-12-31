@@ -248,7 +248,7 @@ check('Windows launcher pins Node 22.23.4 and has no host Node fallback', cmd.in
 // Builds are deliberately unavailable: these checks need no network or cargo.
 const CORE = ['mcp.js', 'store.js', 'facts.js', 'inject.js', 'ast.js', 'workspace.js',
   'migrate.js', 'compress.js', 'errors.js', 'explore-server.js', 'hooks/universal-hook.js',
-  'install.js', 'runtime.js', 'runtime/package.json', 'runtime/package-lock.json', 'bin/caipira-cli.js', 'caipira.sh', 'caipira.cmd'];
+  'skills/caipira/SKILL.md', 'install.js', 'runtime.js', 'runtime/package.json', 'runtime/package-lock.json', 'bin/caipira-cli.js', 'caipira.sh', 'caipira.cmd'];
 const NODE_MODULES = path.dirname(path.dirname(require.resolve('better-sqlite3/package.json')));
 const { NODE_VERSION, CLIENT_SELECTION_FILE, runtimePaths: deploymentRuntimePaths } = require(ROOT + '/runtime.js');
 const NODE_RELEASE = require(ROOT + '/runtime.js').selectArchive().release;
@@ -368,7 +368,7 @@ function installFixture(markers = [], { provisionDeployment = true } = {}) {
 console.log('\n4. npm packaging contract and deployment runtime entrypoint');
 const packageJson = require(ROOT + '/package.json');
 const requiredFiles = ['ast.js', 'compress.js', 'errors.js', 'explore-server.js', 'facts.js', 'inject.js',
-  'install.js', 'runtime.js', 'runtime/package.json', 'runtime/package-lock.json', 'mcp.js', 'migrate.js', 'store.js', 'workspace.js', 'hooks/**', 'bin/**', 'explore-ui/dist/**', 'models/**'];
+  'install.js', 'runtime.js', 'runtime/package.json', 'runtime/package-lock.json', 'mcp.js', 'migrate.js', 'store.js', 'workspace.js', 'hooks/**', 'skills/**', 'bin/**', 'explore-ui/dist/**', 'models/**'];
 check('scoped package exposes a global caipira command', packageJson.name === '@luismateusvargas/caipira' && packageJson.bin?.caipira === 'bin/caipira-cli.js');
 check('package bootstraps on Node >=20 without host runtime dependencies', packageJson.engines?.node === '>=20' &&
   Object.keys(packageJson.dependencies || {}).length === 0 && Object.keys(packageJson.optionalDependencies || {}).length === 0);
@@ -673,7 +673,7 @@ function registeredSessions(registration, env, cwd) {
           if (response.id === 1) child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call',
             params: { name: 'list_sessions', arguments: { cwd } } }) + '\n');
           if (response.id === 2) {
-            sessions = JSON.parse(response.result.content[0].text);
+            ({ sessions } = JSON.parse(response.result.content[0].text));
             child.kill();
           }
         }

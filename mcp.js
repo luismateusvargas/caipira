@@ -10,13 +10,13 @@ const { logError } = require('./errors');
 const { version } = require('./package.json');
 
 let MemoryStore, redactPrivate, ensureWorkspace, openWorkspaceDb, machineId, listWorkspaces, canonicalKey;
-let FactStore, searchWorkspaces, syncWorkspaceAst, updateFileAst, queryWorkspaceSymbols, inspectSymbol, symbolSource;
+let FactStore, searchWorkspaces, syncWorkspaceAst, updateFileAst, searchSymbols, inspectSymbol, symbolSource;
 let moduleFailure = null;
 try {
   ({ MemoryStore, redactPrivate } = require('./store'));
   ({ ensureWorkspace, openWorkspaceDb, machineId, listWorkspaces, canonicalKey } = require('./workspace'));
   ({ FactStore, searchWorkspaces } = require('./facts'));
-  ({ syncWorkspaceAst, updateFileAst, queryWorkspaceSymbols, inspectSymbol, symbolSource } = require('./ast'));
+  ({ syncWorkspaceAst, updateFileAst, searchSymbols, inspectSymbol, symbolSource } = require('./ast'));
   // Force the lazy native binding load inside this guarded startup boundary.
   const Database = require('better-sqlite3');
   new Database(':memory:').close();
@@ -355,7 +355,7 @@ async function handle(msg) {
         tools: [
           {
             name: 'search',
-            description: 'Search what happened in earlier sessions of every agent here: prompts, tool calls, final messages. Use it when search_facts has no answer, e.g. "was this tried before", "what did the last session finish", "when did this break". Returns snippets with ids; pass the useful ids to get_observations for the full text. All words must match, so give 1-3 keywords.',
+            description: 'Search what happened in earlier sessions of every agent here: prompts, tool calls, final messages. Use it when search_facts has no answer, e.g. "was this tried before", "what did the last session finish", "when did this break". Returns snippets with ids; pass the useful ids to get_observations for the full text. All words must match, so give 1-3 specific keywords. not_shown is the number of matches the limit left out.',
             inputSchema: {
               type: 'object',
               properties: {
@@ -411,7 +411,7 @@ async function handle(msg) {
               properties: {
                 kind: { type: 'string', enum: ['decision', 'constraint', 'preference', 'status', 'gotcha'], description: 'decision = a choice made; constraint = a rule that must hold; preference = how the user wants things done; status = current state of work (expires); gotcha = a trap to avoid' },
                 title: { type: 'string', description: 'Short handle, a few words' },
-                body: { type: 'string', description: 'The full statement, including the reasoning. Stored verbatim.' },
+                body: { type: 'string', description: 'The full statement, including the reasoning. Stored verbatim, except that the inside of <private>...</private> is replaced by "redacted".' },
                 summary: { type: 'string', description: 'One line. This is what gets injected into future sessions, so make it self-contained.' },
                 evidence: { type: 'array', items: { type: 'string' }, description: 'Absolute paths of files this fact was derived from' },
                 evidence_ranges: { type: 'array', items: { type: 'object', properties: {
@@ -497,7 +497,7 @@ async function handle(msg) {
           },
           {
             name: 'workspace_symbols',
-            description: 'Find where code is defined, instead of grepping or opening files. Two uses: query = part of a function, type or method name finds its definitions anywhere; path_prefix = one file outlines that file. Results are grouped by file; each symbol has its id, line range, signature and first doc words. Then pass the id to inspect_symbol for the code and callers. Markdown headings (kind section), YAML keys (key) and list entries with an id or name (entry) are symbols too: outline a plan or spec with path_prefix and read only the section you need. The index is brought up to date at every call, so results include edits made a moment ago. Covers JavaScript, TypeScript, Vue, Python, Rust, Go, C, C++, C#, HLSL, ShaderLab, shell, PostgreSQL, Markdown and YAML. For text inside function bodies or paragraphs, use grep.',
+            description: 'Find where code is defined, instead of grepping or opening files. Two uses: query = part of a function, type or method name finds its definitions anywhere; path_prefix = one file outlines that file. Search for the most specific name you know: a general word such as "build" matches hundreds. not_shown is the number of matches the limit left out. Results are grouped by file; each symbol has its id, line range, signature and first doc words. Then pass the id to inspect_symbol for the code and callers. Markdown headings (kind section), YAML keys (key) and list entries with an id or name (entry) are symbols too: outline a plan or spec with path_prefix and read only the section you need. The index is brought up to date at every call, so results include edits made a moment ago. Covers JavaScript, TypeScript, Vue, Python, Rust, Go, C, C++, C#, HLSL, ShaderLab, shell, PostgreSQL, Markdown and YAML. For text inside function bodies or paragraphs, use grep.',
             inputSchema: { type: 'object', properties: {
               query: { type: 'string', description: 'A name or part of one, e.g. "addUser"; words from the signature or doc comment also match' },
               kind: { type: 'string', description: 'Only this kind: function, method, class, struct, interface, trait, enum, type, union, const, variable, section, key or entry' },
@@ -509,7 +509,7 @@ async function handle(msg) {
           },
           {
             name: 'inspect_symbol',
-            description: 'One symbol, complete, instead of opening its file: its source code (or the text of a document section), signature and parameters, who calls it (check this before you change it), what it calls, the types it uses and is used by, inheritance, its file imports, and the facts recorded about it. callers with resolved=false match by name only and may belong to another symbol of that name. Empty lists are left out. The source comes last, as "path:first-last" and the lines as they are on disk now; a long one is cut and says which lines are missing. For a large class or document, inspect the member or subsection instead.',
+            description: 'One symbol, complete, instead of opening its file: its source code (or the text of a document section), signature and parameters, who calls it (check this before you change it), what it calls, the types it uses and is used by, inheritance, its file imports, and the facts recorded about it. callers with resolved=false match by name only and may belong to another symbol of that name. Empty lists are left out; not_shown says how many rows a very long list lacks. source comes last: "path:first-last", then the lines as they are on disk now; a long one is cut and says which lines are missing. For a large class or document, inspect the member or subsection instead.',
             inputSchema: { type: 'object', properties: {
               symbol: { oneOf: [{ type: 'string' }, { type: 'integer' }], description: 'Id from workspace_symbols, "Type.method", a plain name, "path/file.cs::Type.method", or "path/file.cs:120" for the symbol around that line' },
               path: { type: 'string', description: 'Workspace-relative file, to choose between symbols of the same name' },
@@ -600,6 +600,13 @@ function evidenceOf(fact) {
   };
 }
 
+// First in the answer, and only when a limit left something out: a silent cut reads as "that is all".
+function notShown(count, hint) {
+  return count > 0 ? { not_shown: count, hint } : {};
+}
+const NARROW = 'Use a more specific name rather than a general word, or raise limit.';
+const OLDER = 'These are the newest; raise limit for older ones.';
+
 // Symbols grouped by file and without the fields only inspect_symbol needs:
 // an outline has to cost less than reading the file.
 function outline(symbols) {
@@ -635,8 +642,9 @@ async function handleToolCall(id, params) {
     switch (name) {
       case 'search': {
         const emb = await getEmbedder().catch(() => null);
-        const hits = await memoryFor(args.cwd).search(args.query, args.limit || 10, emb);
-        result = { content: [{ type: 'text', text: JSON.stringify(hits) }] };
+        let left = 0;
+        const hits = await memoryFor(args.cwd).search(args.query, args.limit || 10, emb, count => { left = count; });
+        result = { content: [{ type: 'text', text: JSON.stringify({ ...notShown(left, NARROW), results: hits }) }] };
         break;
       }
       case 'get_observations': {
@@ -645,13 +653,19 @@ async function handleToolCall(id, params) {
         break;
       }
       case 'list_sessions': {
-        const sessions = memoryFor(args.cwd).listSessions(args.limit || 20);
-        result = { content: [{ type: 'text', text: JSON.stringify(sessions) }] };
+        const memory = memoryFor(args.cwd);
+        const sessions = memory.listSessions(args.limit || 20);
+        result = { content: [{ type: 'text', text: JSON.stringify({
+          ...notShown(memory.countSessions() - sessions.length, OLDER), sessions
+        }) }] };
         break;
       }
       case 'timeline': {
-        const rows = memoryFor(args.cwd).timeline(args.session_id, null, args.limit || 20);
-        result = { content: [{ type: 'text', text: JSON.stringify(rows) }] };
+        const memory = memoryFor(args.cwd);
+        const rows = memory.timeline(args.session_id, null, args.limit || 20);
+        result = { content: [{ type: 'text', text: JSON.stringify({
+          ...notShown(memory.countObservations(args.session_id) - rows.length, OLDER), observations: rows
+        }) }] };
         break;
       }
       case 'record_fact': {
@@ -672,6 +686,8 @@ async function handleToolCall(id, params) {
           ? ['active']
           : ['active', 'needs_review', 'proposed'];
         const limit = args.limit || 10;
+        let total = 0;
+        const onTotal = count => { total += count; };
 
         const render = fact => ({
           id: fact.id, kind: fact.kind, title: fact.title, summary: fact.summary, body: fact.body,
@@ -683,9 +699,10 @@ async function handleToolCall(id, params) {
         });
 
         if (args.scope === 'all') {
-          const hits = searchWorkspaces(args.query, { limit, states, machine: machineId(), agent: 'mcp' });
+          const hits = searchWorkspaces(args.query, { limit, states, machine: machineId(), agent: 'mcp', onTotal });
           const local = hits.filter(f => f.workspace_id === workspace.id).length;
           result = { content: [{ type: 'text', text: JSON.stringify({
+            ...notShown(total - hits.length, NARROW),
             scope: 'all',
             workspace: workspace.root,
             searched_workspaces: listWorkspaces().length,
@@ -697,12 +714,14 @@ async function handleToolCall(id, params) {
           break;
         }
 
-        let hits = facts.search(args.query, { limit, states }), match = 'all';
+        let hits = facts.search(args.query, { limit, states, onTotal }), match = 'all';
         if (!hits.length) {
-          hits = facts.search(args.query, { limit: Math.min(limit, 5), states, anyTerm: true });
+          hits = facts.search(args.query, { limit: Math.min(limit, 5), states, anyTerm: true, onTotal });
           match = 'any';
         }
         result = { content: [{ type: 'text', text: JSON.stringify({
+          ...notShown(total - hits.length, match === 'any'
+            ? 'These match only some of the words; use fewer, more specific words.' : NARROW),
           workspace: workspace.root, match,
           facts: hits.map(render)
         }) }] };
@@ -739,10 +758,14 @@ async function handleToolCall(id, params) {
       case 'workspace_symbols': {
         const { workspace, facts } = factsFor(args.cwd);
         ensureAstIndex(workspace);
-        result = { content: [{ type: 'text', text: JSON.stringify(outline(queryWorkspaceSymbols(facts.db, {
+        const { symbols, total } = searchSymbols(facts.db, {
           query: args.query, kind: args.kind, path: args.path_prefix,
           publicOnly: args.public_only, limit: args.limit
-        }))) }] };
+        });
+        result = { content: [{ type: 'text', text: JSON.stringify({
+          ...notShown(total - symbols.length, 'Use a more specific name, path_prefix or kind, or raise limit.'),
+          files: outline(symbols)
+        }) }] };
         break;
       }
       case 'inspect_symbol': {
@@ -758,9 +781,8 @@ async function handleToolCall(id, params) {
         const output = Object.fromEntries(Object.entries(detail)
           .filter(([, value]) => !Array.isArray(value) || value.length));
         const source = args.source === false ? null : symbolSource(workspace.root, detail.symbol);
-        // Plain text of its own: inside the JSON every quote and newline would be escaped.
-        result = { content: [{ type: 'text', text: JSON.stringify(output) },
-          ...(source ? [{ type: 'text', text: source }] : [])] };
+        // One block: clients that print only the first one never saw the code.
+        result = { content: [{ type: 'text', text: JSON.stringify({ ...output, ...(source ? { source } : {}) }) }] };
         break;
       }
       case 'list_workspaces': {

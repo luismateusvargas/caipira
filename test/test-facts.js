@@ -456,6 +456,28 @@ console.log('\nlessons stay open until what they improve is changed');
   check('an empty target is refused', throws(() => store.record({ kind: 'gotcha', title: 'x', body: 'y', improves: ' ' })));
 }
 
+console.log('\nsecrets in facts');
+{
+  const refuses = fn => { try { fn(); return ''; } catch (error) { return error.message; } };
+  const mark = '<private>redacted</private>';
+  const id = store.record({ kind: 'gotcha', title: 'staging <private>s3cret-a</private>', summary: 'login <PRIVATE>s3cret-b</PRIVATE> works',
+    body: 'one <private>s3cret\nc</private> two <private>s3cret-d</private> three' });
+  const saved = store.get(id);
+  check('record redacts the secret and keeps a visible tag', saved.title === `staging ${mark}` && saved.summary === `login ${mark} works` &&
+    saved.body === `one ${mark} two ${mark} three`, JSON.stringify([saved.title, saved.summary, saved.body]));
+  store.update(id, { body: saved.body });
+  check('a redacted fact is saved again unchanged', store.get(id).body === saved.body);
+  store.update(id, { body: 'now <private>s3cret-e</private>', summary: 'key <private>s3cret-f</private>' });
+  check('update redacts too', store.get(id).body === `now ${mark}` && store.get(id).summary === `key ${mark}`);
+  check('no secret is left in any table of the index', !db.prepare("SELECT title || body || summary AS t FROM facts").all().some(r => /s3cret/.test(r.t)) &&
+    store.search('s3cret').length === 0);
+  const before = store.count();
+  const messages = [refuses(() => store.record({ kind: 'gotcha', title: 'x', body: 'a <private>s3cret-g and more' })),
+    refuses(() => store.update(id, { body: 'a <private>s3cret-h' }))];
+  check('an unclosed tag is refused, loses nothing and does not echo the secret', messages.every(m => m.includes('not closed') && !m.includes('s3cret')) &&
+    store.count() === before && store.get(id).body === `now ${mark}`, JSON.stringify(messages));
+}
+
 db.close();
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log('\n' + pass + ' passed, ' + fail + ' failed\n');

@@ -121,6 +121,11 @@ class Storage {
     return this.db.prepare(`UPDATE sessions SET ended_at = ? WHERE id = ? AND ended_at IS NULL`).run(Date.now(), id);
   }
 
+  /** @returns {number} */
+  countSessions() {
+    return this.db.prepare('SELECT COUNT(*) AS n FROM sessions').get().n;
+  }
+
   /** @param {number} [limit] @returns {object[]} Newest first. */
   listSessions(limit = 20) {
     return this.db.prepare(`SELECT * FROM sessions ORDER BY started_at DESC LIMIT ?`).all(limit);
@@ -144,9 +149,9 @@ class Storage {
     return this.db.prepare(`SELECT * FROM observations WHERE id IN (${placeholders}) ORDER BY id`).all(...ids);
   }
 
-  /** @returns {number} */
-  countObservations() {
-    return this.db.prepare('SELECT COUNT(*) as c FROM observations').get().c;
+  /** @param {string} [sessionId] Every session when omitted. @returns {number} */
+  countObservations(sessionId) {
+    return this.db.prepare('SELECT COUNT(*) as c FROM observations WHERE ? IS NULL OR session_id = ?').get(sessionId ?? null, sessionId ?? null).c;
   }
 
   // ── summaries ──
@@ -166,8 +171,8 @@ class Storage {
 
   // ── FTS5 search ──
 
-  /** @param {string} query @param {number} [limit] @returns {KeywordHit[]} Higher score is better. */
-  searchFts(query, limit = 10) {
+  /** @param {string} query @param {number} [limit] @param {(total: number) => void} [onTotal] Gets the number of matches without the limit. @returns {KeywordHit[]} Higher score is better. */
+  searchFts(query, limit = 10, onTotal) {
     if (!query || !query.trim()) return [];
     const match = buildAndMatch(query);
     let rows = [];
@@ -184,6 +189,8 @@ class Storage {
           ORDER BY score ASC
           LIMIT ?
         `).all(match, limit);
+        if (onTotal) onTotal(rows.length < limit ? rows.length
+          : this.db.prepare('SELECT COUNT(*) AS n FROM observations_fts WHERE observations_fts MATCH ?').get(match).n);
       } catch {
         rows = [];
       }
@@ -202,6 +209,8 @@ class Storage {
           WHERE ${clauses}
           ORDER BY o.ts DESC LIMIT ?
         `).all(...params, limit);
+        if (onTotal) onTotal(rows.length < limit ? rows.length
+          : this.db.prepare(`SELECT COUNT(*) AS n FROM observations o WHERE ${clauses}`).get(...params).n);
       }
     }
     return rows.map(r => ({
@@ -387,7 +396,8 @@ class MemoryStore {
     return rows.map(r => ({ id: r.id, session_id: r.session_id, kind: r.kind, content: r.content, ts: r.ts }));
   }
 
-  countObservations() { return this.storage.countObservations(); }
+  countObservations(sessionId) { return this.storage.countObservations(sessionId); }
+  countSessions() { return this.storage.countSessions(); }
   listSummaries(sessionId) { return this.storage.listSummaries(sessionId); }
 
   // ── search ──
@@ -395,12 +405,15 @@ class MemoryStore {
   /**
    * Keyword search, reranked against embeddings when an embedder is given.
    * @param {string} query @param {number} [limit] @param {Embedder|null} [embedder]
+   * @param {(count: number) => void} [onNotShown] Gets how many keyword matches the limit left out.
    * @returns {Promise<SearchHit[]>}
    */
-  async search(query, limit, embedder) {
+  async search(query, limit, embedder, onNotShown = () => {}) {
     const cap = limit ?? this.settings.search.defaultLimit;
     const alpha = this.settings.search.alpha;
-    const keyword = this.storage.searchFts(query, cap * 2);
+    let total = 0;
+    const keyword = this.storage.searchFts(query, cap * 2, n => { total = n; });
+    onNotShown(total - Math.min(cap, keyword.length));
 
     if (!embedder || this.settings.embedding.provider === 'none') {
       return keyword.slice(0, cap).map(k => ({
@@ -441,6 +454,7 @@ class MemoryStore {
 
     const infoById = new Map(keyword.map(k => [k.id, { session_id: k.session_id, snippet: k.snippet, ts: k.ts }]));
     const missing = ranked.filter(r => !infoById.has(r.id)).map(r => r.id);
+    onNotShown(total - (ranked.length - missing.length));
     if (missing.length) {
       for (const row of this.storage.getObservations(missing)) {
         infoById.set(row.id, { session_id: row.session_id, snippet: row.content.slice(0, 120), ts: row.ts });

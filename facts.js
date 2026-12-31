@@ -201,6 +201,16 @@ function checkAnchors(evidence_ranges, evidenceSymbols) {
   }
 }
 
+// Only the secret goes: whoever reads the fact later has to see that something was redacted.
+// An unclosed tag is refused, since cutting to the end would silently lose the rest of the fact.
+/** @param {*} text @returns {*} */
+function redactSecrets(text) {
+  if (typeof text !== 'string') return text;
+  const redacted = text.replace(/<private>[\s\S]*?<\/private>/gi, '\0');
+  if (/<private>/i.test(redacted)) throw new Error('a <private> tag is not closed; add </private> after the secret');
+  return redacted.replaceAll('\0', '<private>redacted</private>');
+}
+
 /** Stores and verifies durable facts in one workspace database. */
 class FactStore {
   /** @param {import('better-sqlite3').Database} db @param {{machine?: string, agent?: string, root?: string}} [opts] */
@@ -225,6 +235,7 @@ class FactStore {
       throw new Error(`no fact to supersede with id ${supersedes}`);
     }
     checkAnchors(evidence_ranges, evidenceSymbols);
+    [title, body, summary] = [title, body, summary].map(redactSecrets);
 
     const now = Date.now();
     const ttl = ttl_days !== undefined ? ttl_days : DEFAULT_TTL_DAYS[kind] ?? null;
@@ -328,7 +339,10 @@ class FactStore {
     const allowed = ['kind', 'scope', 'title', 'body', 'summary', 'state', 'confidence', 'ttl_days', 'improves'];
     const sets = [], values = [];
     for (const key of allowed) {
-      if (changes[key] !== undefined) { sets.push(`${key} = ?`); values.push(changes[key]); }
+      if (changes[key] !== undefined) {
+        sets.push(`${key} = ?`);
+        values.push(['title', 'body', 'summary'].includes(key) ? redactSecrets(changes[key]) : changes[key]);
+      }
     }
     if (sets.length === 0 && [changes.evidence, changes.evidence_ranges, changes.evidenceSymbols, changes.improved]
       .every(value => value === undefined)) return fact;
@@ -615,7 +629,8 @@ class FactStore {
   // caller, which is the only place that has one.
   /**
    * @param {string} query
-   * @param {{limit?: number, states?: string[], anyTerm?: boolean, onEvidence?: EvidenceObserver}} [opts] Up to three times
+   * @param {{limit?: number, states?: string[], anyTerm?: boolean, onEvidence?: EvidenceObserver,
+   *   onTotal?: (total: number) => void}} [opts] `onTotal` gets the number of matches without the limit. Up to three times
    *   `limit` candidates are checked, ranked by trust, and cut to `limit`.
    * @returns {object[]}
    */
@@ -635,6 +650,10 @@ class FactStore {
           WHERE facts_fts MATCH ? AND f.state IN (${placeholders})
           ORDER BY bm25 ASC LIMIT ?
         `).all(...FACT_RANK_PARAMS, match, ...states, limit * 3);
+        if (opts.onTotal) opts.onTotal(rows.length < limit * 3 ? rows.length : this.db.prepare(`
+          SELECT COUNT(*) AS n FROM facts_fts JOIN facts f ON f.id = facts_fts.rowid
+          WHERE facts_fts MATCH ? AND f.state IN (${placeholders})
+        `).get(match, ...states).n);
       } catch { rows = []; }
     }
 
@@ -698,7 +717,7 @@ function searchWorkspaces(query, opts = {}) {
     try {
       db = openWorkspaceDb(row.db_file);
       const store = new FactStore(db, { machine, agent: opts.agent || 'search', root: row.root_path });
-      const hits = store.search(query, { limit: perWorkspace, states: opts.states });
+      const hits = store.search(query, { limit: perWorkspace, states: opts.states, onTotal: opts.onTotal });
       hits.forEach((fact, index) => {
         fused.push({
           ...fact,

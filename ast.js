@@ -18,6 +18,7 @@ const { logError } = require('./errors');
 const { platformBinaryName } = require('./runtime');
 
 const BIN_NAME = process.platform === 'win32' ? 'caipira-ast.exe' : 'caipira-ast';
+const MAX_ALTERNATIVES = 49;
 const CRATE_DIR = path.join(__dirname, 'rust', 'caipira-ast');
 const INSTALLED_BIN = path.join(ROOT, 'bin', BIN_NAME);
 const LOCAL_BIN = path.join(__dirname, 'bin', BIN_NAME);
@@ -342,6 +343,11 @@ function ftsPhrase(text) {
  * @throws {AstEngineError} invalid_argument for malformed filters.
  */
 function queryWorkspaceSymbols(dbFile, filters = {}) {
+  return searchSymbols(dbFile, filters).symbols;
+}
+
+/** The same search, with `total`: how many symbols match without the limit. @returns {{symbols: object[], total: number}} */
+function searchSymbols(dbFile, filters = {}) {
   if (!filters || typeof filters !== 'object') throw new AstEngineError('invalid_argument', 'filters must be an object');
   const query = optionalText('query', filters.query);
   const kind = optionalText('kind', filters.kind);
@@ -349,7 +355,7 @@ function queryWorkspaceSymbols(dbFile, filters = {}) {
   const limit = boundedInt('limit', filters.limit, DEFAULT_LIMIT, MAX_LIMIT);
   const offset = boundedInt('offset', filters.offset, 0, 1e9);
 
-  return withDb(dbFile, [], db => {
+  return withDb(dbFile, { symbols: [], total: 0 }, db => {
     const where = [];
     const args = { limit, offset };
     if (kind) { where.push('s.kind = @kind'); args.kind = kind; }
@@ -361,25 +367,27 @@ function queryWorkspaceSymbols(dbFile, filters = {}) {
     }
     if (filters.publicOnly === true) where.push('s.is_public = 1');
 
-    let sql;
+    let from, order;
     if (query && [...query].length >= 3) {
       args.match = ftsPhrase(query);
       args.exact = query;
-      sql = `SELECT ${SYMBOL_COLUMNS} FROM ast_symbols_fts
+      from = `FROM ast_symbols_fts
              JOIN ast_symbols s ON s.id = ast_symbols_fts.rowid
-             WHERE ast_symbols_fts MATCH @match${where.length ? ` AND ${where.join(' AND ')}` : ''}
-             ORDER BY (lower(s.name) = lower(@exact)) DESC, bm25(ast_symbols_fts), s.path, s.start_line
-             LIMIT @limit OFFSET @offset`;
+             WHERE ast_symbols_fts MATCH @match${where.length ? ` AND ${where.join(' AND ')}` : ''}`;
+      order = '(lower(s.name) = lower(@exact)) DESC, bm25(ast_symbols_fts), s.path, s.start_line';
     } else {
       if (query) {
         args.like = `%${escapeLike(query)}%`;
         where.push("(s.name LIKE @like ESCAPE '\\' OR s.qualified_name LIKE @like ESCAPE '\\')");
       }
-      sql = `SELECT ${SYMBOL_COLUMNS} FROM ast_symbols s
-             ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
-             ORDER BY s.path, s.start_line LIMIT @limit OFFSET @offset`;
+      from = `FROM ast_symbols s ${where.length ? `WHERE ${where.join(' AND ')}` : ''}`;
+      order = 's.path, s.start_line';
     }
-    return db.prepare(sql).all(args).map(rowToSymbol);
+    const symbols = db.prepare(`SELECT ${SYMBOL_COLUMNS} ${from} ORDER BY ${order} LIMIT @limit OFFSET @offset`)
+      .all(args).map(rowToSymbol);
+    const total = !offset && symbols.length < limit ? symbols.length
+      : db.prepare(`SELECT COUNT(*) AS n ${from}`).get(args).n;
+    return { symbols, total };
   });
 }
 
@@ -403,7 +411,7 @@ function findSymbols(db, selector) {
     if (selector.name !== undefined) {
       const name = requireText('selector.name', selector.name);
       return db.prepare(`${select} WHERE s.path = ? AND (s.qualified_name = ? OR s.name = ?)
-        ORDER BY (s.qualified_name = ?) DESC, s.start_line LIMIT 50`)
+        ORDER BY (s.qualified_name = ?) DESC, s.start_line`)
         .all(selector.path, name, name, name);
     }
     requireText('selector.qualified_name', qualified);
@@ -423,7 +431,7 @@ function findSymbols(db, selector) {
       .all(text.slice(0, split), text.slice(split + 2));
   }
   return db.prepare(`${select} WHERE s.qualified_name = @t OR s.name = @t
-                     ORDER BY s.kind IN (${DOCUMENT_KINDS.map(k => `'${k}'`).join(', ')}), (s.qualified_name = @t) DESC, s.is_public DESC, s.path, s.start_line LIMIT 50`)
+                     ORDER BY s.kind IN (${DOCUMENT_KINDS.map(k => `'${k}'`).join(', ')}), (s.qualified_name = @t) DESC, s.is_public DESC, s.path, s.start_line`)
     .all({ t: text });
 }
 
@@ -456,13 +464,18 @@ function inspectSymbol(dbFile, selector, opts = {}) {
     const matches = findSymbols(db, selector).map(rowToSymbol);
     if (matches.length === 0) return null;
     const [symbol, ...others] = matches;
-    const names = { path: symbol.path, qn: symbol.qualified_name, name: symbol.name, limit };
+    const names = { path: symbol.path, qn: symbol.qualified_name, name: symbol.name };
+    const notShown = {};
+    const cut = (list, rows, most = limit) => {
+      if (rows.length > most) notShown[list] = rows.length - most;
+      return rows.slice(0, most);
+    };
     const suffixes = {
       dot: `%.${escapeLike(symbol.name)}`,
       colon: `%::${escapeLike(symbol.name)}`
     };
 
-    const callers = db.prepare(`
+    const callers = cut('callers', db.prepare(`
       SELECT source_path AS path, source_symbol AS symbol, line, target_path IS NOT NULL AS resolved
       FROM ast_edges
       WHERE edge_kind = 'calls' AND (
@@ -470,28 +483,28 @@ function inspectSymbol(dbFile, selector, opts = {}) {
         OR (target_path IS NULL AND (target_symbol IN (@qn, @name)
             OR target_symbol LIKE @dot ESCAPE '\\' OR target_symbol LIKE @colon ESCAPE '\\'))
       )
-      ORDER BY resolved DESC, source_path, line LIMIT @limit
-    `).all({ ...names, ...suffixes }).map(row => ({ ...row, resolved: row.resolved === 1 }));
+      ORDER BY resolved DESC, source_path, line
+    `).all({ ...names, ...suffixes })).map(row => ({ ...row, resolved: row.resolved === 1 }));
 
-    const outgoing = kinds => db.prepare(`
+    const outgoing = (list, kinds) => cut(list, db.prepare(`
       SELECT target_path, target_symbol, edge_kind, line FROM ast_edges
       WHERE source_path = @path AND source_symbol = @qn AND edge_kind IN (${kinds.map(k => `'${k}'`).join(', ')})
-      ORDER BY line LIMIT @limit
-    `).all(names).map(row => ({ ...row, symbol_id: symbolIdFor(db, row.target_path, row.target_symbol) }));
+      ORDER BY line
+    `).all(names)).map(row => ({ ...row, symbol_id: symbolIdFor(db, row.target_path, row.target_symbol) }));
 
-    const incoming = kinds => db.prepare(`
+    const incoming = (list, kinds) => cut(list, db.prepare(`
       SELECT source_path AS path, source_symbol AS symbol, edge_kind, line FROM ast_edges
       WHERE edge_kind IN (${kinds.map(k => `'${k}'`).join(', ')})
         AND ((target_path = @path AND target_symbol IN (@qn, @name))
              OR (target_path IS NULL AND target_symbol IN (@qn, @name)))
-      ORDER BY source_path, line LIMIT @limit
-    `).all(names);
+      ORDER BY source_path, line
+    `).all(names));
 
     const file = db.prepare('SELECT path, language, size, mtime_ms, indexed_at FROM ast_files WHERE path = ?').get(symbol.path) || null;
-    const imports = db.prepare(`SELECT target_path, target_symbol, line FROM ast_edges
-                                WHERE source_path = ? AND edge_kind = 'imports' ORDER BY line LIMIT ?`).all(symbol.path, limit);
-    const importedBy = db.prepare(`SELECT source_path AS path, target_symbol AS specifier, line FROM ast_edges
-                                   WHERE target_path = ? AND edge_kind = 'imports' ORDER BY source_path, line LIMIT ?`).all(symbol.path, limit);
+    const imports = cut('imports', db.prepare(`SELECT target_path, target_symbol, line FROM ast_edges
+                                WHERE source_path = ? AND edge_kind = 'imports' ORDER BY line`).all(symbol.path));
+    const importedBy = cut('imported_by', db.prepare(`SELECT source_path AS path, target_symbol AS specifier, line FROM ast_edges
+                                   WHERE target_path = ? AND edge_kind = 'imports' ORDER BY source_path, line`).all(symbol.path));
 
     const facts = db.prepare(`
       SELECT f.id AS fact_id, f.kind, f.title, f.summary, f.state, e.signature_hash
@@ -516,18 +529,20 @@ function inspectSymbol(dbFile, selector, opts = {}) {
       }
     }
 
-    return {
+    const detail = {
       symbol,
-      alternatives: others.map(s => ({ id: s.id, path: s.path, qualified_name: s.qualified_name, kind: s.kind })),
+      alternatives: cut('alternatives', others, MAX_ALTERNATIVES).map(s => ({ id: s.id, path: s.path, qualified_name: s.qualified_name, kind: s.kind })),
       callers,
-      callees: outgoing(['calls']),
-      uses_types: outgoing(['uses_type']),
-      used_by: incoming(['uses_type']),
-      inherits: outgoing(['extends', 'implements']),
-      inherited_by: incoming(['extends', 'implements']),
+      callees: outgoing('callees', ['calls']),
+      uses_types: outgoing('uses_types', ['uses_type']),
+      used_by: incoming('used_by', ['uses_type']),
+      inherits: outgoing('inherits', ['extends', 'implements']),
+      inherited_by: incoming('inherited_by', ['extends', 'implements']),
       file: file && { ...file, imports, imported_by: importedBy },
       facts
     };
+    // Only when a list was cut: how many rows each one lacks.
+    return Object.keys(notShown).length ? { not_shown: notShown, ...detail } : detail;
   });
 }
 
@@ -595,6 +610,7 @@ module.exports = {
   updateFileSymbols: updateFileAst,
   parseFileAst,
   queryWorkspaceSymbols,
+  searchSymbols,
   inspectSymbol,
   symbolSource,
   DOCUMENT_KINDS,

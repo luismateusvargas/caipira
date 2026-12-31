@@ -141,28 +141,30 @@ const { call, tool } = server;
   console.log('\n2a. symbol tools and anchored fact drift');
   const source = path.join(tmp, 'symbols.js');
   fs.writeFileSync(source, 'function greet(name) { return name; }\nfunction caller() { return greet("Ada"); }\nfunction other(x) { return x; }\nmodule.exports = { greet };\n');
-  const symbols = await tool('workspace_symbols', { query: 'greet', cwd: tmp });
+  const { files: symbols } = await tool('workspace_symbols', { query: 'greet', cwd: tmp });
   check('workspace_symbols finds the indexed function', Array.isArray(symbols) && symbols.some(f => f.path === 'symbols.js' && f.symbols.some(s => s.name === 'greet' && s.lines === '1-1')), JSON.stringify(symbols));
   const inspected = await tool('inspect_symbol', { symbol: 'greet', path: 'symbols.js', cwd: tmp });
   check('inspect_symbol returns signature and callers', inspected?.symbol?.signature_hash && inspected.callers.some(c => c.symbol === 'caller'), JSON.stringify(inspected));
   check('inspect_symbol exposes inputs, output, and source connections', inspected.symbol.params?.[0]?.name === 'name' &&
     'return_type' in inspected.symbol && inspected.callers.some(c => c.path === 'symbols.js') && Array.isArray(inspected.file.imports), JSON.stringify(inspected));
   const content = async args => (await call('tools/call', { name: 'inspect_symbol', arguments: { cwd: tmp, ...args } })).result.content;
-  const [, code] = await content({ symbol: 'greet', path: 'symbols.js' });
-  check('inspect_symbol returns the code as plain text',
-    code?.text === `symbols.js:1-1\n${fs.readFileSync(path.join(tmp, 'symbols.js'), 'utf8').split('\n')[0]}`, code?.text);
-  check('source: false leaves the code out', (await content({ symbol: 'greet', source: false })).length === 1);
+  const sourceOf = async args => JSON.parse((await content(args))[0].text).source;
+  const code = await sourceOf({ symbol: 'greet', path: 'symbols.js' });
+  check('inspect_symbol answers in one block', (await content({ symbol: 'greet' })).length === 1);
+  check('inspect_symbol returns the code',
+    code === `symbols.js:1-1\n${fs.readFileSync(path.join(tmp, 'symbols.js'), 'utf8').split('\n')[0]}`, code);
+  check('source: false leaves the code out', await sourceOf({ symbol: 'greet', source: false }) === undefined);
 
   fs.writeFileSync(path.join(tmp, 'plan.md'), `# Plan\n\n## greet\nShort.\n\n## Long\n${'text\n'.repeat(500)}\n### Last\nEnd.\n`);
   fs.writeFileSync(path.join(tmp, 'rules.yaml'), 'rules:\n  - id: R-1\n    statement: Be kind.\n');
-  const planned = await tool('workspace_symbols', { path_prefix: 'plan.md', cwd: tmp });
+  const { files: planned } = await tool('workspace_symbols', { path_prefix: 'plan.md', cwd: tmp });
   check('a Markdown file is outlined by its headings', planned[0]?.symbols.map(s => s.name).join('|') === 'Plan|greet|Long|Long > Last', JSON.stringify(planned));
-  const [, section] = await content({ symbol: 'plan.md::Long > Last' });
-  check('one section is read by its heading', section?.text === 'plan.md:508-509\n### Last\nEnd.', section?.text);
-  const [, long] = await content({ symbol: 'plan.md::Long' });
-  check('a long section is cut and names the missing lines', long?.text.endsWith('(cut: lines 206-509 are not shown; inspect a symbol inside it, or read those lines)'), long?.text.slice(-120));
-  const [, rule] = await content({ symbol: 'R-1' });
-  check('a YAML entry is found by its id', rule?.text === 'rules.yaml:2-3\n  - id: R-1\n    statement: Be kind.', rule?.text);
+  const section = await sourceOf({ symbol: 'plan.md::Long > Last' });
+  check('one section is read by its heading', section === 'plan.md:508-509\n### Last\nEnd.', section);
+  const long = await sourceOf({ symbol: 'plan.md::Long' });
+  check('a long section is cut and names the missing lines', long?.endsWith('(cut: lines 206-509 are not shown; inspect a symbol inside it, or read those lines)'), long?.slice(-120));
+  const rule = await sourceOf({ symbol: 'R-1' });
+  check('a YAML entry is found by its id', rule === 'rules.yaml:2-3\n  - id: R-1\n    statement: Be kind.', rule);
   const [named] = await content({ symbol: 'greet' });
   check('a plain name means the function, not a heading', JSON.parse(named.text).symbol.path === 'symbols.js', named.text);
   const onSection = await tool('record_fact', { kind: 'decision', title: 'greet section', body: 'The plan keeps greet short.',
@@ -252,7 +254,7 @@ const { call, tool } = server;
   fs.writeFileSync(path.join(partial, 'b.js'), 'function beta() { return 2; }\nmodule.exports = { beta };\n');
   const partialInfo = require(ROOT + '/workspace.js').ensureWorkspace(partial);
   require(ROOT + '/ast.js').updateFileAst(partial, partialInfo.dbFile, alphaFile);
-  const betaSymbols = await tool('workspace_symbols', { query: 'beta', cwd: partial });
+  const { files: betaSymbols } = await tool('workspace_symbols', { query: 'beta', cwd: partial });
   check('first workspace_symbols call completes a partial index',
     betaSymbols.some(f => f.path === 'b.js' && f.symbols.some(s => s.name === 'beta')), JSON.stringify(betaSymbols));
   const betaDetail = await tool('inspect_symbol', { symbol: 'beta', path: 'b.js', cwd: partial });
@@ -261,11 +263,46 @@ const { call, tool } = server;
   // Changed behind the server's back, as by a shell command or another agent.
   fs.writeFileSync(path.join(partial, 'b.js'), '// moved\n\nfunction renamed() { return 2; }\nmodule.exports = { renamed };\n');
   fs.writeFileSync(path.join(partial, 'c.js'), 'function gamma() { return 3; }\n');
-  const outlined = await tool('workspace_symbols', { cwd: partial });
+  const { files: outlined } = await tool('workspace_symbols', { cwd: partial });
   const at = (file, name) => outlined.find(f => f.path === file)?.symbols.find(s => s.name === name)?.lines;
   check('a running server sees files changed without a hook', at('b.js', 'renamed') === '3-3' && !at('b.js', 'beta') && at('c.js', 'gamma') === '1-1', JSON.stringify(outlined));
   const gone = await tool('inspect_symbol', { symbol: betaDetail.symbol.id, cwd: partial });
   check('an id from before the edit is refused, not answered with another symbol', Boolean(gone.__error), JSON.stringify(gone));
+
+  console.log('\n2b. a cut list says how much it lacks');
+  const many = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpmany-'));
+  fs.writeFileSync(path.join(many, 'package.json'), '{}');
+  fs.writeFileSync(path.join(many, 'target.js'), 'function target() {}\nmodule.exports = { target };\n');
+  fs.writeFileSync(path.join(many, 'users.js'), `const { target } = require('./target');\n${
+    Array.from({ length: 107 }, (_, i) => `function widget${i}() { target(); }`).join('\n')}\n`);
+  const count = answer => answer.files.reduce((n, f) => n + f.symbols.length, 0);
+  const widgets = args => tool('workspace_symbols', { query: 'widget', cwd: many, ...args });
+  const [cutAt50, whole, exactFit, shortQuery] = [await widgets({}), await widgets({ limit: 500 }),
+    await widgets({ limit: 107 }), await widgets({ query: 'wi', limit: 7 })];
+  check('workspace_symbols counts what it left out', count(cutAt50) === 50 && cutAt50.not_shown === 57 && cutAt50.hint, JSON.stringify(cutAt50).slice(0, 200));
+  check('a complete list carries no note', [whole, exactFit].every(a => count(a) === 107 && !('not_shown' in a) && !('hint' in a)));
+  check('a two-letter query counts too', count(shortQuery) === 7 && shortQuery.not_shown === 100, String(shortQuery.not_shown));
+  const popular = await tool('inspect_symbol', { symbol: 'target.js::target', cwd: many });
+  check('inspect_symbol counts the callers it left out', popular.callers.length === 100 && popular.not_shown?.callers === 7, JSON.stringify(popular.not_shown));
+  check('inspect_symbol is silent when nothing is missing', !('not_shown' in await tool('inspect_symbol', { symbol: 'users.js::widget1', cwd: many })));
+  let manyDb;
+  for (let i = 0; i < 40; i++) manyDb = (await tool('record_fact', { kind: 'gotcha', title: `gizmo ${i}`, body: `gizmo note ${i}`, cwd: many })).db;
+  const someFacts = await tool('search_facts', { query: 'gizmo', cwd: many });
+  const anyFacts = await tool('search_facts', { query: 'gizmo unrelatedword', cwd: many });
+  const allFacts = await tool('search_facts', { query: 'gizmo', limit: 40, cwd: many });
+  check('search_facts counts what it left out', someFacts.facts.length === 10 && someFacts.not_shown === 30, String(someFacts.not_shown));
+  check('search_facts counts loose matches too', anyFacts.match === 'any' && anyFacts.facts.length === 5 && anyFacts.not_shown === 35, String(anyFacts.not_shown));
+  check('search_facts is silent when all are shown', allFacts.facts.length === 40 && !('not_shown' in allFacts));
+  const seed = new MemoryStore({ dbPath: manyDb });
+  for (let i = 0; i < 25; i++) seed.startSession({ id: `s${i}`, ide: 'test', cwd: many });
+  for (let i = 0; i < 33; i++) seed.storage.insertObservation({ session_id: 's0', kind: 'note', content: `sprocket ${i}` });
+  seed.close();
+  const [sessionList, steps, found] = [await tool('list_sessions', { cwd: many }), await tool('timeline', { session_id: 's0', cwd: many }),
+    await tool('search', { query: 'sprocket', cwd: many })];
+  check('list_sessions counts older sessions', sessionList.sessions.length === 20 && sessionList.not_shown === 5, String(sessionList.not_shown));
+  check('timeline counts this session only', steps.observations.length === 20 && steps.not_shown === 13, String(steps.not_shown));
+  check('search counts keyword matches left out', found.results.length === 10 && found.not_shown === 23, String(found.not_shown));
+  fs.rmSync(many, { recursive: true, force: true });
 
   console.log('\n3. search_facts finds it, in compressed and verbatim form');
   const verbatim = await tool('search_facts', { query: 'development server configuration' });
@@ -413,7 +450,7 @@ const { call, tool } = server;
     const writer = new MemoryStore({ dbPath: second.db });
     writer.startSession({ id: 'after-prune', ide: 'test', cwd: pruned });
     writer.close();
-    const sessions = await tool('list_sessions', { cwd: pruned });
+    const { sessions } = await tool('list_sessions', { cwd: pruned });
     check('observation reads see the new file', Array.isArray(sessions) && sessions.some(s => s.id === 'after-prune'),
       JSON.stringify(sessions));
     fs.rmSync(pruned, { recursive: true, force: true });
