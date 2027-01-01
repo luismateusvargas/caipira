@@ -153,6 +153,9 @@ sh -n caipira.sh && git diff --check
 ## Evidence and unknowns
 
 - **Verified paths (2026-10-22):** `runtime.js`, `install.js`, `bin/caipira-cli.js`, `caipira.sh`, `caipira.cmd`, `hooks/universal-hook.js`, `mcp.js`, `errors.js`, `store.js`, `facts.js`, `inject.js`, `ast.js`, `workspace.js`, `migrate.js`, `explore-server.js`, `explore-ui/`, `rust/caipira-ast/`, `runtime/package.json`, `.github/workflows/release.yml`, `test/`.
+- **Verification at release v2.6.0 (Linux x64, 2027-01-01).**
+  - Node suites: 1,191 passed, 0 failed on Node 22.23.4. Rust: 62 tests passed; clippy is clean. UI: typecheck passed and 62 tests passed; the board was checked in Firefox.
+  - Live sessions of Claude Code and Codex recorded and recalled rules, memories and a handoff. Antigravity was checked only by the suites.
 - **Verification at release v2.5.0 (Linux x64, 2026-12-31).**
   - Node suites: 1,149 passed, 0 failed on Node 22.23.4. Rust: 62 tests passed; clippy is clean. UI: typecheck passed and 60 tests passed.
 - **Verification at release v2.4.0 (Linux x64, 2026-12-30).**
