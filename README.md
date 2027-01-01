@@ -332,8 +332,8 @@ Releases are cut from an annotated `vX.Y.Z` tag. Set the same version in `packag
 
 ```sh
 # --cleanup=whitespace keeps Markdown headings (lines starting with #) in the notes.
-git tag -a --cleanup=whitespace -F release-notes.md v2.5.0
-git push origin master v2.5.0
+git tag -a --cleanup=whitespace -F release-notes.md v2.6.0
+git push origin master v2.6.0
 ```
 
 The tag runs `.github/workflows/release.yml`:
@@ -348,7 +348,7 @@ npm accepts a trusted publisher only for a package that already exists, so the f
 
 ```sh
 # Download the run's `release` artifact, then publish its tarball once (prompts for 2FA):
-npm publish luismateusvargas-caipira-2.5.0.tgz --access public
+npm publish luismateusvargas-caipira-2.6.0.tgz --access public
 # Trust this repository's release workflow for later releases (npm 11.15.0+, 2FA):
 npm trust github @luismateusvargas/caipira --file release.yml --repo luismateusvargas/caipira --allow-publish
 ```
