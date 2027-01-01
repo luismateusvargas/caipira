@@ -39,9 +39,11 @@ check('uses hookSpecificOutput', Boolean(ctx), JSON.stringify(r).slice(0, 120));
 check('hookEventName correct', r.hookSpecificOutput.hookEventName === 'SessionStart');
 check('keeps caipira startup instruction', ctx.includes('shared local-first cross-agent memory'));
 const skillBody = require('fs').readFileSync(ROOT + '/skills/caipira/SKILL.md', 'utf8').split(/^---$/m).slice(2).join('---').trim();
-check('gives the whole skill at session start, without its frontmatter', skillBody.length > 1000 && ctx.startsWith(skillBody) && !ctx.includes('description: '));
+check('gives the whole skill at session start, without its frontmatter', skillBody.length > 1000 && ctx.includes(skillBody) && !ctx.includes('description: '));
 const compacted = run('claude-code', 'SessionStart', { session_id: 'hooktest-1', cwd: WS, source: 'compact' });
-check('gives the skill again after a compaction', compacted.hookSpecificOutput?.additionalContext.startsWith(skillBody));
+check('gives the skill again after a compaction', compacted.hookSpecificOutput?.additionalContext.includes(skillBody));
+check('opens with the order to load the skill, also after a compaction', [ctx, compacted.hookSpecificOutput.additionalContext]
+  .every(text => text.startsWith('Load the `caipira` skill now')));
 check('advertises built-in symbol tools', ctx.includes('workspace_symbols') && ctx.includes('inspect_symbol'));
 check('does not advertise Madar', !ctx.includes('Madar'));
 
@@ -49,7 +51,7 @@ check('does not advertise Madar', !ctx.includes('Madar'));
 // grew when the user asked for it — a fact the agent is never told to record
 // is a fact the next session pays to re-derive.
 check('names every tool with its moment', ['record_fact', 'search_facts', 'update_fact', 'retro', 'check_drift', 'list_workspaces',
-  'workspace_symbols', 'inspect_symbol', 'search', 'get_observations', 'list_sessions', 'timeline']
+  'workspace_symbols', 'inspect_symbol', 'record_rule', 'record_memory', 'record_handoff', 'search', 'get_observations', 'list_sessions', 'timeline']
   .every(name => new RegExp(`\\b${name}\\b`).test(ctx)));
 check('instructs record_fact', ctx.includes('record_fact'));
 check('instructs update_fact', ctx.includes('update_fact'));
@@ -64,15 +66,17 @@ check('explains the session-start symbol map', ctx.includes('path::qualified_nam
   /Private symbols, document sections .* workspace_symbols/.test(ctx));
 
 console.log('\n2. Claude Code — UserPromptSubmit recalls on a relevant prompt');
-r = run('claude-code', 'UserPromptSubmit', {
-  session_id: 'hooktest-1', cwd: WS,
-  prompt: 'how do I wire codex over to caipira and drop cavemem?'
-});
+const codexPrompt = { session_id: 'hooktest-2', cwd: WS, prompt: 'how do I wire codex over to caipira and drop cavemem?' };
+r = run('claude-code', 'UserPromptSubmit', codexPrompt);
 ctx = r.hookSpecificOutput && r.hookSpecificOutput.additionalContext;
 check('injects recalled facts', Boolean(ctx) && ctx.includes('Caipira recalled'), JSON.stringify(r).slice(0, 140));
 check('names the codex decision', ctx.includes('cavemem'));
 check('does NOT repeat startup boilerplate', !ctx.includes('Madar is the global local AST'));
 check('does NOT repeat the symbol map or session digests', !ctx.includes('Workspace symbols:') && !ctx.includes('Recent sessions:'));
+
+check('the same facts are not given twice in one session', !(run('claude-code', 'UserPromptSubmit', codexPrompt).hookSpecificOutput));
+check('nor those the session start listed',
+  !(run('claude-code', 'UserPromptSubmit', { ...codexPrompt, session_id: 'hooktest-1' }).hookSpecificOutput));
 
 console.log('\n3. Claude Code — UserPromptSubmit keeps unrelated facts out');
 r = run('claude-code', 'UserPromptSubmit', {
@@ -163,18 +167,20 @@ console.log('\n8. a write to a fact\'s evidence flags that fact, in-session');
   fdb.close();
   check('a read never flags drift', state === 'active', state);
 
-  run('claude-code', 'PostToolUse', {
+  const told = run('claude-code', 'PostToolUse', {
     session_id: 'hooktest-1', cwd: WS, tool_name: 'Edit', tool_input: { file_path: file }
-  });
+  }).hookSpecificOutput;
   fdb = openWorkspaceDb(wsInfo.dbFile);
   state = fdb.prepare('SELECT state FROM facts WHERE id = ?').get(seededId).state;
   fdb.close();
   check('writing the evidence flags the fact', state === 'needs_review', state);
 
-  // And the agent is actually told, on the next prompt, even an unrelated one.
-  const after = run('claude-code', 'UserPromptSubmit', {
-    session_id: 'hooktest-1', cwd: WS, prompt: 'add a dark mode toggle to the settings page'
-  });
+  check('the agent is told with the write itself', told?.hookEventName === 'PostToolUse' && told.additionalContext.includes('#' + seededId), JSON.stringify(told));
+
+  // Another session hears it on its next prompt, even an unrelated one; this one is not told again.
+  const unrelatedPrompt = { cwd: WS, prompt: 'add a dark mode toggle to the settings page' };
+  const after = run('claude-code', 'UserPromptSubmit', { ...unrelatedPrompt, session_id: 'hooktest-3' });
+  check('drift is told once per session', !run('claude-code', 'UserPromptSubmit', { ...unrelatedPrompt, session_id: 'hooktest-1' }).hookSpecificOutput);
   const text = after.hookSpecificOutput && after.hookSpecificOutput.additionalContext;
   check('drift rides along on an unrelated prompt', Boolean(text) && text.includes('evidence changed'),
     JSON.stringify(after).slice(0, 120));
@@ -255,7 +261,7 @@ console.log('\n9. Antigravity and Codex writes flag drift too');
     editEvidence(probe);
     const response = send(probe);
     check(label + ' flags the fact', factState(probe) === 'needs_review', factState(probe));
-    check(label + ' still acks with {}', JSON.stringify(response) === '{}', JSON.stringify(response));
+    check(label + ' tells the agent', JSON.stringify(response).includes('decision#' + probe.id), JSON.stringify(response));
   }
 }
 
@@ -291,14 +297,14 @@ console.log('\n11. Antigravity injects standing facts once per conversation');
 r = run('antigravity', 'pre-invocation', { conversationId: 'hooktest-agy', workspacePaths: [WS], invocationNum: 1 });
 check('later invocation without a prompt returns {}', JSON.stringify(r) === '{}', JSON.stringify(r).slice(0, 140));
 r = run('antigravity', 'pre-invocation', {
-  conversationId: 'hooktest-agy', workspacePaths: [WS], invocationNum: 1,
+  conversationId: 'hooktest-agy-2', workspacePaths: [WS], invocationNum: 1,
   prompt: 'how do I wire codex over to caipira and drop cavemem?'
 });
 let steps = JSON.stringify(r);
 check('later invocation with a prompt recalls facts', steps.includes('Caipira recalled') && steps.includes('cavemem'), steps.slice(0, 140));
 check('...without repeating standing facts', !steps.includes('standing facts'), steps.slice(0, 140));
 r = run('antigravity', 'pre-invocation', {
-  conversationId: 'hooktest-agy', workspacePaths: [WS], invocationNum: 2,
+  conversationId: 'hooktest-agy-3', workspacePaths: [WS], invocationNum: 2,
   userPrompt: 'why did we pick per workspace databases for sqlite?'
 });
 steps = JSON.stringify(r);
@@ -717,7 +723,7 @@ console.log('\n22. symbol evidence a missing parser cannot check is flagged in e
   let text = outcome.result.hookSpecificOutput?.additionalContext || '';
   check('SessionStart warns on it among the standing facts', outcome.status === 0 &&
     JSON.stringify(linesFor(text)) === JSON.stringify([warned]), text.slice(text.indexOf('Caipira standing'), text.indexOf('Workspace symbols')));
-  outcome = runWith('claude-code', 'UserPromptSubmit', { session_id: 'hook-unchecked-1', cwd: dir, prompt }, missing);
+  outcome = runWith('claude-code', 'UserPromptSubmit', { session_id: 'hook-unchecked-prompt', cwd: dir, prompt }, missing);
   text = outcome.result.hookSpecificOutput?.additionalContext || '';
   check('a prompt turn warns on it', JSON.stringify(linesFor(text)) === JSON.stringify([warned]), text);
 
@@ -825,7 +831,7 @@ console.log('\nStartup context fits what Claude Code and Codex show the model');
   const db = openWorkspaceDb(ensureWorkspace(dir).dbFile);
   const store = new FactStore(db, { machine: machineId(), agent: 'test', root: dir });
   for (let i = 0; i < 5; i++) {
-    store.record({ kind: 'gotcha', title: `drifted ${i}`, body: 'x', summary: 'ç'.repeat(900), state: 'needs_review' });
+    store.record({ kind: 'gotcha', title: `drifted ${i}`, body: 'x', summary: 'ç'.repeat(450), state: 'needs_review' });
   }
   store.record({ kind: 'status', title: 'short', body: 'x', summary: 'the short standing fact' });
   db.close();
@@ -834,10 +840,83 @@ console.log('\nStartup context fits what Claude Code and Codex show the model');
     const size = Buffer.byteLength(text);
     check(`${client} startup message stays within ${STARTUP_BUDGET_BYTES} bytes`, size <= STARTUP_BUDGET_BYTES && size > STARTUP_BUDGET_BYTES - 1000, size);
     check(`${client} spells a drifted fact out once and flags it in both places`,
-      [0, 1, 2, 3, 4].filter(i => text.split('ç'.repeat(900)).length - 1 > 0 && new RegExp(`^- \\[gotcha#\\d+\\] drifted ${i} .*NEEDS REVIEW`, 'm').test(text)).length === 1);
+      [0, 1, 2, 3, 4].filter(i => text.split('ç'.repeat(450)).length - 1 > 0 && new RegExp(`^- \\[gotcha#\\d+\\] drifted ${i} .*NEEDS REVIEW`, 'm').test(text)).length === 1);
     check(`${client} keeps facts, symbols and the drift notice`, text.includes('the short standing fact') &&
       /^- ação\.js::função\d+ /m.test(text) && text.includes('more public symbols omitted') && text.includes('evidence changed — resolve'));
   }
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+console.log('\nRules, memories and handoffs open every session');
+{
+  const { STARTUP_BUDGET_BYTES } = require(ROOT + '/inject.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-memory-'));
+  fs.writeFileSync(path.join(dir, 'package.json'), '{}');
+  const db = openWorkspaceDb(ensureWorkspace(dir).dbFile);
+  const store = new FactStore(db, { machine: machineId(), agent: 'test', root: dir });
+  const start = (client, extra = {}) => JSON.stringify(run(client, client === 'antigravity' ? 'pre-invocation' : 'SessionStart',
+    { session_id: 'mem-' + client, cwd: dir, invocationNum: 0, ...extra }));
+  for (let i = 0; i < 9; i++) store.record({ kind: 'status', title: `status ${i}`, summary: `status ${i}`, body: 'x' });
+  const first = store.recordTitled({ kind: 'rule', title: 'plain-commits', summary: 'Commit messages carry no trailer.', body: 'Why: asked.' });
+  store.recordTitled({ kind: 'handoff', title: 'login rewrite', summary: 'Half done.', body: 'Next: port the token check.' });
+  for (const client of ['claude-code', 'codex', 'antigravity']) {
+    const text = start(client);
+    check(`${client} gets the rule and the whole handoff, however many facts there are`,
+      text.includes('Commit messages carry no trailer.') && text.includes('Next: port the token check.'), text.slice(-400));
+  }
+  const commitPrompt = { session_id: 'mem-claude-code', cwd: dir, prompt: 'write plain commits messages' };
+  check('a prompt does not repeat a rule the start gave', !run('claude-code', 'UserPromptSubmit', commitPrompt).hookSpecificOutput);
+
+  const second = store.recordTitled({ kind: 'rule', title: 'Plain-Commits', summary: 'Commit messages are in English.', body: 'Why: asked.' });
+  check('the same title replaces a rule and keeps the old one', store.get(first).state === 'superseded' && store.get(second).supersedes === first);
+  check('a changed rule comes with the next prompt, whatever it is about', /No longer rules.*plain-commits[\s\S]*in English/.test(run('claude-code', 'UserPromptSubmit', { ...commitPrompt, prompt: 'zebra' }).hookSpecificOutput?.additionalContext));
+  const extra = store.recordTitled({ kind: 'rule', title: 'only-python', summary: 'Code is only in Python.', body: 'Asked.' });
+  const zebra = () => run('claude-code', 'UserPromptSubmit', { ...commitPrompt, prompt: 'zebra' }).hookSpecificOutput?.additionalContext || '';
+  zebra();
+  store.update(extra, { state: 'revoked' });
+  check('a running session is told that a rule was removed, once', /No longer rules.*only-python/.test(zebra()) && zebra() === '');
+  check('a compaction gives everything again', start('claude-code', { source: 'compact' }).includes('Commit messages are in English.'));
+
+  store.recordTitled({ kind: 'handoff', title: 'login rewrite', summary: 'Almost done, see the long text.', body: 'y'.repeat(5000) });
+  for (let i = 0; i < 40; i++) store.recordTitled({ kind: 'memory', title: `topic-${i}`, summary: `Topic ${i}: ${'z'.repeat(120)}`, body: 'x' });
+  const crowded = run('claude-code', 'SessionStart', { session_id: 'mem-crowded', cwd: dir }).hookSpecificOutput.additionalContext;
+  check('the agent learns how many memories it has and every title', crowded.includes('You have 40 memories') &&
+    Array.from({ length: 40 }, (_, i) => `topic-${i}`).every(title => crowded.includes(title)) && !crowded.includes('zzz'), crowded.slice(-3000));
+  check('standing facts keep a place beside many memories', /Caipira standing facts for this workspace:\n- \[status#/.test(crowded), crowded.slice(-3000));
+  const listedFacts = (crowded.match(/^- \[status#/gm) || []).length;
+  check('a cut fact list says how many it leaves out', listedFacts < 9 && crowded.includes(`(${9 - listedFacts} more facts are not shown;`), crowded.slice(-3000));
+  check('earlier sessions beyond those shown are counted', !crowded.includes('Recent sessions:') || /earlier sessions are not shown/.test(crowded));
+  check('a long handoff gives its summary', crowded.includes('Almost done, see the long text.') && !crowded.includes('yyyy'));
+  check('a crowded start still fits', Buffer.byteLength(crowded) <= STARTUP_BUDGET_BYTES, Buffer.byteLength(crowded));
+  store.recordTitled({ kind: 'memory', title: 'launch-video-deadline', summary: 'The film is due on 7 January.', body: 'Said by the user.' });
+  const longPrompt = 'please look at the camera path again, then tell me whether the launch videos can still be rendered with the new lights before we run out of time, and list what else is open';
+  check('a long prompt that names a memory brings it', run('claude-code', 'UserPromptSubmit', { session_id: 'mem-crowded', cwd: dir, prompt: longPrompt })
+    .hookSpecificOutput?.additionalContext.includes('due on 7 January'));
+  check('one shared word does not', !run('claude-code', 'UserPromptSubmit', { session_id: 'mem-crowded', cwd: dir, prompt: 'write a video player component with keyboard controls and captions' }).hookSpecificOutput);
+
+  // More rules than one message holds: each arrives once, none is lost, and what is missing is named.
+  for (let i = 0; i < 40; i++) store.recordTitled({ kind: 'rule', title: `order-${i}`, summary: `Order ${i}: ${'w'.repeat(120)}`, body: 'x' });
+  const opening = run('claude-code', 'SessionStart', { session_id: 'mem-rules', cwd: dir }).hookSpecificOutput.additionalContext;
+  const turns = [1, 2, 3].map(() => run('claude-code', 'UserPromptSubmit', { session_id: 'mem-rules', cwd: dir, prompt: 'zebra' }).hookSpecificOutput?.additionalContext || '');
+  const sent = i => [opening, ...turns].filter(text => text.includes(`Order ${i}: w`)).length;
+  check('every rule is sent in full exactly once', Array.from({ length: 40 }, (_, i) => sent(i)).every(times => times === 1), turns.map(text => text.length).join());
+  check('a start that cannot hold them all names the missing ones', /\(Not sent yet,.*order-39\)/.test(opening) && Buffer.byteLength(opening) <= STARTUP_BUDGET_BYTES, Buffer.byteLength(opening));
+  check('and still says that memories exist', opening.includes('You have 41 memories'), opening.slice(-1500));
+  const recalled = run('claude-code', 'UserPromptSubmit', { session_id: 'mem-many', cwd: dir, prompt: 'topic' }).hookSpecificOutput?.additionalContext || '';
+  check('a prompt with more matches than it shows says so', recalled.includes('37 more matching facts are not shown'), recalled);
+  for (let i = 0; i < 7; i++) store.record({ kind: 'gotcha', title: `old ${i}`, body: 'x', state: 'needs_review' });
+  const drifted = run('claude-code', 'UserPromptSubmit', { session_id: 'mem-drift', cwd: dir, prompt: 'zebra' }).hookSpecificOutput?.additionalContext || '';
+  check('a cut drift notice says how many wait', drifted.includes('(2 more facts need review and are not shown;'), drifted);
+
+  const api = path.join(dir, 'api.js');
+  fs.writeFileSync(api, Array.from({ length: 10 }, (_, i) => `export function fn${i}(a) { return a; }`).join('\n') + '\n' +
+    Array.from({ length: 15 }, (_, i) => `function user${i}() { return fn0(1); }`).join('\n') + '\n');
+  require(ROOT + '/ast.js').syncWorkspaceAst(dir, db.name);
+  fs.writeFileSync(api, fs.readFileSync(api, 'utf8').replaceAll('(a) {', '(a, b) {'));
+  const delta = run('claude-code', 'PostToolUse', { session_id: 'mem-delta', cwd: dir, tool_name: 'Edit', tool_input: { file_path: api } }).hookSpecificOutput?.additionalContext || '';
+  check('a cut signature reminder names the other symbols and counts the other callers',
+    delta.includes('(3 more not shown; inspect_symbol lists them)') && delta.includes('(2 more changed symbols are not shown: fn8, fn9)'), delta);
+  db.close();
   fs.rmSync(dir, { recursive: true, force: true });
 }
 

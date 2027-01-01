@@ -15,7 +15,7 @@ let moduleFailure = null;
 try {
   ({ MemoryStore, redactPrivate } = require('./store'));
   ({ ensureWorkspace, openWorkspaceDb, machineId, listWorkspaces, canonicalKey } = require('./workspace'));
-  ({ FactStore, searchWorkspaces } = require('./facts'));
+  ({ FactStore, searchWorkspaces, MAX_RULE_CHARS } = require('./facts'));
   ({ syncWorkspaceAst, updateFileAst, searchSymbols, inspectSymbol, symbolSource } = require('./ast'));
   // Force the lazy native binding load inside this guarded startup boundary.
   const Database = require('better-sqlite3');
@@ -343,7 +343,7 @@ async function handle(msg) {
         protocolVersion: '2024-11-05',
         capabilities: { tools: {} },
         serverInfo: { name: 'caipira', version },
-        instructions: 'Caipira is the memory and map of this workspace, shared by all agents. Before a task or question: search_facts. To find code or a document section: workspace_symbols, then inspect_symbol, which returns its source, callers and facts. When something is settled: record_fact; when a fact is wrong: update_fact. After a pull or large edit: check_drift. At the end: retro. History of earlier sessions: search, get_observations, list_sessions, timeline. Other projects: list_workspaces.'
+        instructions: 'Caipira is the memory and map of this workspace, shared by all agents. Before a task or question: search_facts. To find code or a document section: workspace_symbols, then inspect_symbol, which returns its source, callers and facts. When something is settled: record_fact; when a fact is wrong: update_fact. When the user says how things must be done: record_rule. When you learn something about them or their plans: record_memory. When work stays unfinished: record_handoff. After a pull or large edit: check_drift. At the end: retro. History of earlier sessions: search, get_observations, list_sessions, timeline. Other projects: list_workspaces.'
       });
       break;
 
@@ -405,11 +405,11 @@ async function handle(msg) {
           },
           {
             name: 'record_fact',
-            description: 'Record a durable fact about this workspace the moment it is settled, without being asked: the cause of an error that took more than one try; a command, order or setting that must be a certain way; a choice between options and why; something the user corrected or prefers; where unfinished work stands. Test: would the next agent lose time without it? Skip what the code, git log or an existing fact already says; if search_facts shows one that covers it, use update_fact. If a skill, instruction or script should change so it cannot happen again, name that in `improves`. For a fact about one function or one document section, prefer `evidence_symbols` to `evidence`, so other edits in that file do not flag it. List the files the fact came from in `evidence` — caipira fingerprints them, so a later session can trust the fact without opening them, and is told to re-read exactly the ones that changed. Body is stored verbatim.',
+            description: 'Record a durable fact about this workspace the moment it is settled, without being asked: the cause of an error that took more than one try; a command, order or setting that must be a certain way; a choice between options and why; and where a part of the project stands. An order from the user goes in record_rule, what you learn about them in record_memory, unfinished work in record_handoff. Test: would the next agent lose time without it? Skip what the code, git log or an existing fact already says; if search_facts shows one that covers it, use update_fact. If a skill, instruction or script should change so it cannot happen again, name that in `improves`. For a fact about one function or one document section, prefer `evidence_symbols` to `evidence`, so other edits in that file do not flag it. List the files the fact came from in `evidence` — caipira fingerprints them, so a later session can trust the fact without opening them, and is told to re-read exactly the ones that changed. Body is stored verbatim.',
             inputSchema: {
               type: 'object',
               properties: {
-                kind: { type: 'string', enum: ['decision', 'constraint', 'preference', 'status', 'gotcha'], description: 'decision = a choice made; constraint = a rule that must hold; preference = how the user wants things done; status = current state of work (expires); gotcha = a trap to avoid' },
+                kind: { type: 'string', enum: ['decision', 'constraint', 'preference', 'status', 'gotcha'], description: 'decision = a choice made; constraint = a limit of the code or a service that must be respected; preference = use record_rule or record_memory instead; status = current state of a part of the project (expires); gotcha = a trap to avoid' },
                 title: { type: 'string', description: 'Short handle, a few words' },
                 body: { type: 'string', description: 'The full statement, including the reasoning. Stored verbatim, except that the inside of <private>...</private> is replaced by "redacted".' },
                 summary: { type: 'string', description: 'One line. This is what gets injected into future sessions, so make it self-contained.' },
@@ -432,8 +432,50 @@ async function handle(msg) {
             }
           },
           {
+            name: 'record_rule',
+            description: 'Record an order of the user that every agent must obey in this workspace, such as "never commit", "comments are in English", "code is only in Python", "textures are made in Substance Painter". Every rule is sent in full to every agent at every session start, so record one only when the user said it or confirmed it, for more than the task at hand; signs are always, never, only, from now on, use X for Y, or a correction of how you worked. Do it at once, unasked. It is a rule if it says what to do or not to do; if it only says what is true (who the user is, a goal, a deadline, where something lives), use record_memory. The same title replaces the rule or memory of that title. Only the user can lift a rule: then update_fact with state=revoked.',
+            inputSchema: {
+              type: 'object',
+              properties: {
+                title: { type: 'string', description: 'The rule in 2-5 words, e.g. "never-commit"' },
+                summary: { type: 'string', maxLength: MAX_RULE_CHARS, description: 'The complete order in one line that can be obeyed without reading the body, at most ' + MAX_RULE_CHARS + ' characters' },
+                body: { type: 'string', description: 'The order, its limits and exceptions, and why: what the user said, and when' },
+                cwd: { type: 'string', description: 'Workspace path (defaults to the server working directory)' }
+              },
+              required: ['title', 'summary', 'body']
+            }
+          },
+          {
+            name: 'record_memory',
+            description: 'Remember something that is true about the user or their work, for every later session of every agent here. The session start names each memory by title, and a prompt that touches it brings its summary. Use it unasked, the moment you learn it: who the user is, what they know and how they work; a goal, deadline or plan that neither code nor git shows; why they chose something; where something outside the repository lives. If it says what agents must do or not do, it is a rule: use record_rule. If it was learned from the code, use record_fact. Most sessions teach none to three; skip what only this conversation needs. The same title replaces the memory of that title; update_fact corrects one, or removes it with state=revoked.',
+            inputSchema: {
+              type: 'object',
+              properties: {
+                title: { type: 'string', description: '2-5 words that someone working on the topic would use, e.g. "launch-video-deadline": the session start shows only this, and prompts are matched against it' },
+                summary: { type: 'string', description: 'One self-contained line: what to know' },
+                body: { type: 'string', description: 'The memory, then why (what the user said, and when) and how to apply it. Write dates out. Stored verbatim, except the inside of <private>...</private>.' },
+                cwd: { type: 'string', description: 'Workspace path (defaults to the server working directory)' }
+              },
+              required: ['title', 'summary', 'body']
+            }
+          },
+          {
+            name: 'record_handoff',
+            description: 'Leave unfinished work so that another session or agent can continue it without this conversation; it is shown at the next session start. Use it when you stop with work open, when the context is nearly full, and after each large step of long work. Keep one title per piece of work: the same title replaces the earlier handoff. None for finished work; when the work of a handoff is done, call update_fact with state=revoked.',
+            inputSchema: {
+              type: 'object',
+              properties: {
+                title: { type: 'string', description: 'The piece of work, the same every time, e.g. "login rewrite"' },
+                summary: { type: 'string', description: 'One line: where it stands and the next step' },
+                body: { type: 'string', description: 'The goal; what is done and how it was checked; what is not; the exact next step; files, branch and commit; what failed and why; open questions for the user. Under 1,000 characters it is shown whole.' },
+                cwd: { type: 'string', description: 'Workspace path (defaults to the server working directory)' }
+              },
+              required: ['title', 'summary', 'body']
+            }
+          },
+          {
             name: 'search_facts',
-            description: 'Look up what is already settled about this workspace before you search or read code: decisions, constraints and traps others already hit. Give 1-3 keywords, such as a type, file or tool name, not a sentence; when no fact has all of them, facts with any of them are returned (match: "any"), so check that those are relevant. A fact without a drift warning can be acted on without re-reading its files. Ranked by trust (relevance x still-true). Prefer this over `search` when you need what was decided rather than what happened. Results carry evidence_status: a fact whose files changed is flagged and ranked down, and evidence_status.unchecked counts symbol evidence that could not be re-read just now, so such a fact is unverified rather than current. Defaults to this workspace; pass scope="all" to search every registered workspace when the current one has no answer and another project likely solved the same problem.',
+            description: 'Look up what is already settled about this workspace before you search or read code: decisions, constraints, traps others already hit, the user\'s rules, memories and open handoffs. Give 1-3 keywords, such as a type, file or tool name, not a sentence; when no fact has all of them, facts with any of them are returned (match: "any"), so check that those are relevant. A fact without a drift warning can be acted on without re-reading its files. Ranked by trust (relevance x still-true). Prefer this over `search` when you need what was decided rather than what happened. Results carry evidence_status: a fact whose files changed is flagged and ranked down, and evidence_status.unchecked counts symbol evidence that could not be re-read just now, so such a fact is unverified rather than current. Defaults to this workspace; pass scope="all" to search every registered workspace when the current one has no answer and another project likely solved the same problem.',
             inputSchema: {
               type: 'object',
               properties: {
@@ -457,7 +499,7 @@ async function handle(msg) {
               type: 'object',
               properties: {
                 id: { type: 'number', description: 'Fact id, from search_facts, retro or inspect_symbol' },
-                kind: { type: 'string', enum: ['decision', 'constraint', 'preference', 'status', 'gotcha'], description: 'As in record_fact' },
+                kind: { type: 'string', enum: ['decision', 'constraint', 'preference', 'status', 'gotcha', 'rule', 'memory'], description: 'As in record_fact; rule or memory to move an entry between record_rule and record_memory' },
                 title: { type: 'string', description: 'Short handle, a few words' },
                 body: { type: 'string', description: 'The full corrected statement; replaces the old one' },
                 summary: { type: 'string', description: 'The one line future sessions see' },
@@ -573,6 +615,13 @@ function invalidArguments(name, args) {
         return 'evidence_ranges may list each file once';
       }
       return null;
+    case 'record_rule':
+    case 'record_memory':
+    case 'record_handoff':
+      for (const field of ['title', 'summary', 'body']) {
+        if (!nonEmptyString(args[field])) return `Missing required parameter: ${field}`;
+      }
+      return null;
     case 'inspect_symbol':
       return (nonEmptyString(args.symbol) || Number.isInteger(args.symbol)) &&
         (args.path === undefined || nonEmptyString(args.path)) &&
@@ -677,6 +726,18 @@ async function handleToolCall(id, params) {
         result = { content: [{ type: 'text', text: JSON.stringify({
           id: factId, workspace: workspace.root, db: workspace.dbFile,
           state: saved.state, ...evidenceOf(saved)
+        }) }] };
+        break;
+      }
+      case 'record_rule':
+      case 'record_memory':
+      case 'record_handoff': {
+        const { workspace, facts } = factsFor(args.cwd);
+        const saved = facts.get(facts.recordTitled({
+          kind: name.slice('record_'.length), title: args.title.trim(), summary: args.summary, body: args.body
+        }));
+        result = { content: [{ type: 'text', text: JSON.stringify({
+          id: saved.id, workspace: workspace.root, state: saved.state, ...(saved.supersedes ? { replaced: saved.supersedes } : {})
         }) }] };
         break;
       }

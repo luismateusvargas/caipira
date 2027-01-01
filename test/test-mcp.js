@@ -112,7 +112,7 @@ const { call, tool } = server;
   console.log('\n1. tools are advertised');
   const list = await call('tools/list', {});
   const names = list.result.tools.map(t => t.name);
-  for (const n of ['search', 'record_fact', 'search_facts', 'update_fact', 'retro', 'check_drift', 'list_workspaces', 'workspace_symbols', 'inspect_symbol']) {
+  for (const n of ['search', 'record_fact', 'record_rule', 'record_memory', 'record_handoff', 'search_facts', 'update_fact', 'retro', 'check_drift', 'list_workspaces', 'workspace_symbols', 'inspect_symbol']) {
     check('exposes ' + n, names.includes(n));
   }
   const updateSchema = list.result.tools.find(t => t.name === 'update_fact').inputSchema.properties;
@@ -384,6 +384,21 @@ const { call, tool } = server;
   check('retro lists the open lesson under its target', opened.open?.[0]?.improves === '/skills/a/SKILL.md' && opened.open[0].lessons[0].id === lesson.id, JSON.stringify(opened));
   await tool('update_fact', { id: lesson.id, improved: true });
   check('an improved lesson leaves the list', (await tool('retro', {})).open.length === 0);
+
+  const memory = { title: 'reply-language', summary: 'Answer in English.', body: 'Why: the user asked.' };
+  const kept = await tool('record_memory', memory);
+  const again = await tool('record_memory', { ...memory, summary: 'Answer in Portuguese.' });
+  check('a memory with the same title replaces the old one', again.replaced === kept.id, JSON.stringify(again));
+  const handoff = await tool('record_handoff', { ...memory, summary: 'Next: run the tests.' });
+  check('a handoff never replaces a memory of its title', !('replaced' in handoff), JSON.stringify(handoff));
+  const replyFacts = await tool('search_facts', { query: 'reply-language' });
+  check('search_facts finds the open ones only', replyFacts.facts.map(f => `${f.kind}:${f.summary}`).sort().join() ===
+    'handoff:Next: run the tests.,memory:Answer in Portuguese.', JSON.stringify(replyFacts.facts));
+  const savedRule = await tool('record_rule', { ...memory, summary: 'Always answer in Portuguese.' });
+  check('a rule takes the place of a memory of its title', savedRule.replaced === again.id, JSON.stringify(savedRule));
+  check('a memory never takes the place of a rule', !('replaced' in await tool('record_memory', memory)));
+  check('a rule too long to be sent whole is refused', Boolean((await tool('record_rule', { ...memory, summary: 'x'.repeat(301) })).__error));
+  check('a memory needs its one line', Boolean((await tool('record_memory', { title: 't', body: 'b' })).__error));
 
   console.log('\n10. errors are reported, not swallowed');
   const bad = await tool('record_fact', { kind: 'nonsense', title: 'x', body: 'y' });

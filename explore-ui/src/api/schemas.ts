@@ -9,7 +9,7 @@ const id = z.number().int();
 const count = z.number().int().nonnegative();
 
 /** Fact categories, as recorded by caipira. */
-export const factCategorySchema = z.enum(['decision', 'constraint', 'preference', 'status', 'gotcha']);
+export const factCategorySchema = z.enum(['decision', 'constraint', 'preference', 'status', 'gotcha', 'rule', 'memory', 'handoff']);
 /** Fact lifecycle states. */
 export const factStateSchema = z.enum(['active', 'needs_review', 'superseded', 'revoked', 'proposed']);
 /** Graph edge kinds. */

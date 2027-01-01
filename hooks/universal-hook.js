@@ -6,13 +6,13 @@
 const fs = require('fs');
 const path = require('path');
 const { logError } = require('../errors');
-let MemoryStore, ensureWorkspace, machineId, buildInjection, buildDriftNotice, selectFacts, renderInjection;
+let MemoryStore, ensureWorkspace, machineId, buildInjection, buildDriftNotice, selectFacts, renderInjection, buildRules, shownKey;
 let PROMPT_BUDGET_BYTES, STARTUP_BUDGET_BYTES, FactStore, AstRefreshScope, syncWorkspaceAst, updateFileAst;
 
 function loadModules() {
   ({ MemoryStore } = require('../store'));
   ({ ensureWorkspace, machineId } = require('../workspace'));
-  ({ buildInjection, buildDriftNotice, selectFacts, renderInjection, PROMPT_BUDGET_BYTES, STARTUP_BUDGET_BYTES } = require('../inject'));
+  ({ buildInjection, buildDriftNotice, selectFacts, renderInjection, buildRules, shownKey, PROMPT_BUDGET_BYTES, STARTUP_BUDGET_BYTES } = require('../inject'));
   ({ FactStore, AstRefreshScope } = require('../facts'));
   ({ syncWorkspaceAst, updateFileAst } = require('../ast'));
   // The addon loads on construction, not require(): probe it before workspace
@@ -37,6 +37,18 @@ const RECALL_PARSER_BUDGET_MS = 9000;
 const STARTUP_SYNC_TIMEOUT_MS = 5000;
 // One PostToolUse re-index of a written file.
 const POST_TOOL_AST_TIMEOUT_MS = 2000;
+
+// Drift spelled out at session start; what does not fit comes with the next prompt.
+const STARTUP_DRIFT_BYTES = 1000;
+// What the rules leave at session start for naming the memories and handoffs; below the second, drift waits for the prompt.
+const STARTUP_REST_BYTES = 800;
+const STARTUP_DRIFT_ROOM_BYTES = 2400;
+// Rules a later turn may still carry, beside its recalled facts and drift notice.
+const PROMPT_RULES_BYTES = 4000;
+// shortcut: a client that compacts without a new session start gets a fact again only after this long;
+// hook its compaction event if it ever offers one.
+const SHOWN_TTL_MS = 2 * 60 * 60 * 1000;
+const SHOWN_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 
 // What a PostToolUse reminder and a session digest may carry.
 const DELTA_CALLER_LIMIT = 12;
@@ -72,7 +84,7 @@ const EVENT_ALIASES = new Map([
 // The skill is given whole at every session start, which Claude Code also fires
 // after a compaction, so no agent has to choose to load it.
 const SKILL_FILE = path.join(__dirname, '..', 'skills', 'caipira', 'SKILL.md');
-const FALLBACK_INSTRUCTION = 'Caipira is the shared local-first cross-agent memory and the map of this workspace. Before a task: search_facts. To find or read code: workspace_symbols, then inspect_symbol. When something is settled: record_fact; when a fact is wrong: update_fact.';
+const FALLBACK_INSTRUCTION = 'Caipira is the shared local-first cross-agent memory and the map of this workspace. Before a task: search_facts. To find or read code: workspace_symbols, then inspect_symbol. When something is settled: record_fact; when a fact is wrong: update_fact. When the user says how things must be done: record_rule. When you learn something about them or the project: record_memory. When work stays unfinished: record_handoff.';
 let startupInstruction = null;
 
 /** @returns {string} The skill without its frontmatter, or a short stand-in when the file is unreadable. */
@@ -85,6 +97,11 @@ function caipiraInstruction() {
   }
   return (startupInstruction ||= FALLBACK_INSTRUCTION);
 }
+
+// Neither injected text nor a loaded skill is sure to outlive a compaction; the client's list of skills is,
+// so the skill's description there gives the same order.
+const LOAD_SKILL_INSTRUCTION = 'Load the `caipira` skill now, before your first step, even though its text follows: with your Skill tool, or by opening its SKILL.md if your client has no such tool. Load it again after every compaction, and whenever its text is no longer in your context.\n\n' +
+  'This message is a selection, not everything Caipira holds. Facts and memories appear as one-line summaries or titles, and a cut list says how much it leaves out. When something here touches your task, get its full text with search_facts before you act.';
 
 const AST_STARTUP_INSTRUCTION =
   'The public symbol map below is given once per session, as `path::qualified_name (kind Lstart-end)` lines; pass an entry to inspect_symbol. Private symbols, document sections and entries the map omitted are found with workspace_symbols.';
@@ -319,12 +336,43 @@ function reportRecallFailure(operation, error) {
   diagnose(`recall degraded: ${operation} failed: ${error.message}`);
 }
 
+// Every hook run is its own process, so what a session was already told is kept in its workspace
+// database. A session start begins anew: it also follows a compaction, which drops earlier context.
+// Losing this record costs a repeat, never the recall itself.
+/** @param {object} db @param {string|null} sessionId @param {boolean} starting @param {(shown: Set<string>) => string|null} build @returns {string|null} */
+function tellOnce(db, sessionId, starting, build) {
+  const now = Date.now();
+  let known = [];
+  try {
+    if (sessionId && starting) {
+      db.prepare('DELETE FROM session_shown WHERE session_id = ? OR shown_at < ?').run(sessionId, now - SHOWN_KEEP_MS);
+    } else if (sessionId) {
+      known = db.prepare('SELECT item FROM session_shown WHERE session_id = ? AND shown_at > ?')
+        .all(sessionId, now - SHOWN_TTL_MS).map(row => row.item);
+    }
+  } catch (error) {
+    reportRecallFailure('read session record', error);
+  }
+  const shown = new Set(known);
+  const text = build(shown);
+  try {
+    const save = db.prepare('INSERT OR REPLACE INTO session_shown (session_id, item, shown_at) VALUES (?, ?, ?)');
+    for (const item of known) shown.delete(item);
+    if (sessionId) db.transaction(() => { for (const item of shown) save.run(sessionId, item, now); })();
+  } catch (error) {
+    reportRecallFailure('write session record', error);
+  }
+  return text;
+}
+
 // Antigravity's first step can carry the user's prompt as well. Only facts it
 // recalls beyond the standing ones already shown are worth a second block.
-function recallBeyondStanding(db, prompt, opts, standing) {
+function recallBeyondStanding(db, prompt, opts, shown) {
   try {
-    return renderInjection(selectFacts(db, prompt, opts)
-      .filter(({ fact }) => !(standing || '').includes(`[${fact.kind}#${fact.id}]`)));
+    let total = 0;
+    const selected = selectFacts(db, prompt, { ...opts, shown, onTotal: count => { total = count; } });
+    for (const { fact, stale, unchecked } of selected) shown.add(shownKey(fact, stale, unchecked));
+    return renderInjection(selected, total);
   } catch (error) {
     reportRecallFailure('prompt facts', error);
     return null;
@@ -341,48 +389,55 @@ function recallContext(db, input, workspace, deadlineAtMs) {
   const starting = event === 'session-start' || (event === 'pre-invocation' && isFirstInvocation(input.invocationNum));
   if (!starting && event !== 'user-prompt-submit' && event !== 'pre-invocation') return null;
   try {
-    const opts = { machine: machineId(), onFailure: reportRecallFailure };
+    return tellOnce(db, input.sessionId, starting, shown => {
+      const opts = { machine: machineId(), onFailure: reportRecallFailure, shown };
 
-    // A git pull or another editor can move evidence between sessions with no
-    // PostToolUse to notice, so a new session re-indexes the workspace and
-    // re-checks every fact before anything is injected as settled. One
-    // refresh scope carries the deadline through all of it, and facts whose
-    // symbol evidence it could not check are flagged rather than shown as
-    // settled.
-    let astScope = new AstRefreshScope({ deadlineAtMs });
-    let uncheckedFacts = new Set();
-    if (starting) {
-      astScope = syncSessionAst(workspace, deadlineAtMs);
-      const outcomes = new FactStore(db, { machine: opts.machine, agent: 'hook', root: workspace?.root })
-        .verify(undefined, astScope);
-      uncheckedFacts = new Set(outcomes.filter(outcome => outcome.unchecked > 0).map(outcome => outcome.id));
-    }
+      // A git pull or another editor can move evidence between sessions with no
+      // PostToolUse to notice, so a new session re-indexes the workspace and
+      // re-checks every fact before anything is injected as settled. One
+      // refresh scope carries the deadline through all of it, and facts whose
+      // symbol evidence it could not check are flagged rather than shown as
+      // settled.
+      let astScope = new AstRefreshScope({ deadlineAtMs });
+      let uncheckedFacts = new Set();
+      if (starting) {
+        astScope = syncSessionAst(workspace, deadlineAtMs);
+        const outcomes = new FactStore(db, { machine: opts.machine, agent: 'hook', root: workspace?.root })
+          .verify(undefined, astScope);
+        uncheckedFacts = new Set(outcomes.filter(outcome => outcome.unchecked > 0).map(outcome => outcome.id));
+      }
 
-    // Drift rides along with whatever else is being injected. It is appended
-    // rather than gated on relevance: the fact that its evidence moved is
-    // established, so the agent is told even when the prompt is unrelated.
-    const inNotice = new Set();
-    const drift = buildDriftNotice(db, { ...opts, shown: inNotice });
-    const cwd = input.workspacePath || workspace?.root;
+      // Drift rides along with whatever else is being injected. It is appended
+      // rather than gated on relevance: the fact that its evidence moved is
+      // established, so the agent is told even when the prompt is unrelated.
+      // Rules come before everything else that competes for room, and are complete before anything is recalled.
+      const inNotice = new Set();
+      const instructions = [LOAD_SKILL_INSTRUCTION, caipiraInstruction(), AST_STARTUP_INSTRUCTION, ''].join('\n\n');
+      let room = STARTUP_BUDGET_BYTES - Buffer.byteLength(instructions);
+      const rules = buildRules(db, { ...opts, room: starting ? room - STARTUP_REST_BYTES : PROMPT_RULES_BYTES });
+      if (rules) room -= Buffer.byteLength(rules) + 2;
+      const drift = starting && room < STARTUP_DRIFT_ROOM_BYTES ? null
+        : buildDriftNotice(db, { ...opts, listed: inNotice, bytes: starting ? STARTUP_DRIFT_BYTES : undefined });
+      if (drift) room -= Buffer.byteLength(drift) + 2;
+      const cwd = input.workspacePath || workspace?.root;
 
-    // Session context (standing facts, digests, the symbol map) opens the
-    // conversation once. Later turns carry only what their prompt recalls, so
-    // the cached conversation prefix stays put and an unrelated prompt adds
-    // nothing at all.
-    if (starting) {
-      // The trailing '' counts the separator that joins the recalled block.
-      const fixed = [caipiraInstruction(), AST_STARTUP_INSTRUCTION, drift, ''].filter(part => part !== null).join('\n\n');
-      const recalled = buildInjection(db, workspace,
-        { ...opts, cwd, budget: STARTUP_BUDGET_BYTES - Buffer.byteLength(fixed), prompt: '', uncheckedFacts, inNotice });
-      const extra = prompt
-        ? recallBeyondStanding(db, prompt, { machine: opts.machine, root: workspace?.root, astScope }, recalled)
+      // Session context (standing facts, digests, the symbol map) opens the
+      // conversation once. Later turns carry only what their prompt recalls, so
+      // the cached conversation prefix stays put and an unrelated prompt adds
+      // nothing at all.
+      if (starting) {
+        const recalled = buildInjection(db, workspace,
+          { ...opts, cwd, budget: room, prompt: '', uncheckedFacts, inNotice });
+        const extra = prompt
+          ? recallBeyondStanding(db, prompt, { machine: opts.machine, root: workspace?.root, astScope }, shown)
+          : null;
+        return [rules, recalled, extra, drift].filter(Boolean).join('\n\n') || null;
+      }
+      const recalled = prompt
+        ? buildInjection(db, workspace, { ...opts, cwd, budget: PROMPT_BUDGET_BYTES, prompt, astScope })
         : null;
-      return [recalled, extra, drift].filter(Boolean).join('\n\n') || null;
-    }
-    const recalled = prompt
-      ? buildInjection(db, workspace, { ...opts, cwd, budget: PROMPT_BUDGET_BYTES, prompt, astScope })
-      : null;
-    return [recalled, drift].filter(Boolean).join('\n\n') || null;
+      return [rules, recalled, drift].filter(Boolean).join('\n\n') || null;
+    });
   } catch (error) {
     journal('recall', error);
     diagnose(`recall skipped: ${error.message}`);
@@ -426,7 +481,7 @@ function writeClientResult(result, input, recalled) {
     if (canInject) {
       const parts = [];
       if (event === 'session-start') {
-        parts.push(caipiraInstruction(), AST_STARTUP_INSTRUCTION);
+        parts.push(LOAD_SKILL_INSTRUCTION, caipiraInstruction(), AST_STARTUP_INSTRUCTION);
       }
       if (recalled) parts.push(recalled);
 
@@ -457,6 +512,7 @@ function writeClientResult(result, input, recalled) {
     const steps = [];
     if (isFirstInvocation(input.invocationNum)) {
       steps.push(
+        { ephemeralMessage: LOAD_SKILL_INSTRUCTION },
         { ephemeralMessage: caipiraInstruction() },
         { ephemeralMessage: AST_STARTUP_INSTRUCTION }
       );
@@ -480,19 +536,22 @@ function writeClientResult(result, input, recalled) {
 // written paths are re-verified, and verify() itself stats before it hashes.
 // Relative paths (Codex patches, Antigravity args) resolve against the cwd the
 // client reported.
-function verifyTouchedFacts(db, payload, workspacePath, workspaceRoot) {
-  if (!db) return;
+/** @returns {string|null} What the write put in doubt, told while the agent still knows what it changed. */
+function verifyTouchedFacts(db, { payload, workspacePath, sessionId }, workspaceRoot) {
+  if (!db) return null;
   const paths = writtenPaths(payload);
-  if (paths.length === 0) return;
+  if (paths.length === 0) return null;
 
   try {
     const facts = new FactStore(db, { machine: machineId(), agent: 'hook', root: workspaceRoot });
     const ids = facts.factsForPaths(paths, workspacePath || undefined);
-    if (ids.length) facts.verify(ids);
+    if (!ids.length || !facts.verify(ids).some(fact => fact.drifted)) return null;
+    return tellOnce(db, sessionId, false, shown => buildDriftNotice(db, { shown, onFailure: reportRecallFailure }));
   } catch (error) {
     // Drift detection must never break the tool call that triggered it.
     journal('drift check', error);
     diagnose(`drift check skipped: ${error.message}`);
+    return null;
   }
 }
 
@@ -528,11 +587,12 @@ function postToolAstDelta(db, workspace, input) {
         WHERE edge_kind = 'calls' AND
           ((target_path = ? AND target_symbol IN (?, ?)) OR
            (target_path IS NULL AND target_symbol IN (?, ?)))
-        ORDER BY source_path, line LIMIT ?`)
-        .all(result.path, entry.qualified_name, entry.name, entry.qualified_name, entry.name, DELTA_CALLER_LIMIT);
+        ORDER BY source_path, line`)
+        .all(result.path, entry.qualified_name, entry.name, entry.qualified_name, entry.name);
       changes.push({ symbol: entry.qualified_name, path: result.path,
         signature: after ? `${entry.signature_text} → ${after.signature_text}` : `${entry.signature_text} (removed)`,
-        callers: callers.map(c => `${c.source_path}::${c.source_symbol || '?'}:${c.line}`),
+        callers: callers.slice(0, DELTA_CALLER_LIMIT).map(c => `${c.source_path}::${c.source_symbol || '?'}:${c.line}`),
+        moreCallers: Math.max(0, callers.length - DELTA_CALLER_LIMIT),
         facts: anchored.map(f => `[${f.kind}#${f.id}]`) });
     }
   }
@@ -540,9 +600,10 @@ function postToolAstDelta(db, workspace, input) {
   const lines = ['<system-reminder>', 'Caipira AST signature changes:'];
   for (const change of changes.slice(0, DELTA_CHANGE_LIMIT)) {
     lines.push(`- ${change.path}::${change.symbol}: ${change.signature}`);
-    if (change.callers.length) lines.push(`  Callers: ${change.callers.join(', ')}`);
+    if (change.callers.length) lines.push(`  Callers: ${change.callers.join(', ')}${change.moreCallers ? ` (${change.moreCallers} more not shown; inspect_symbol lists them)` : ''}`);
     if (change.facts.length) lines.push(`  Impacted facts: ${change.facts.join(', ')}`);
   }
+  if (changes.length > DELTA_CHANGE_LIMIT) lines.push(`(${changes.length - DELTA_CHANGE_LIMIT} more changed symbols are not shown: ${changes.slice(DELTA_CHANGE_LIMIT).map(change => change.symbol).join(', ')})`);
   lines.push('</system-reminder>');
   return { reminder: lines.join('\n'), symbols };
 }
@@ -595,8 +656,8 @@ function captureEvent(store, input, db, workspace) {
     store.addObservation({ session_id: sessionId, kind: 'tool_result', content: describeTool(payload),
       metadata: { tool: payload.tool_name || payload.toolName || payload.toolCall?.name || 'unknown-tool',
         files: writtenPaths(payload), symbols: delta.symbols } });
-    verifyTouchedFacts(db, payload, workspacePath, workspace?.root);
-    if (delta.reminder) return { ok: true, event, client, session_id: sessionId, reminder: delta.reminder };
+    const reminder = [delta.reminder, verifyTouchedFacts(db, input, workspace?.root)].filter(Boolean).join('\n\n');
+    if (reminder) return { ok: true, event, client, session_id: sessionId, reminder };
   }
 
   if (event === 'post-invocation') {

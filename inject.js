@@ -24,6 +24,7 @@ const path = require('path');
 // file" is more useful than silence. Only relevance decides whether a fact is
 // about the prompt; trust decides how it is presented and ranked.
 const MIN_COVERAGE = 0.4;   // share of the prompt's meaningful terms the fact contains
+const MIN_TITLE_COVERAGE = 0.5; // share of a memory's title the prompt names, for prompts too long to be covered
 const MIN_TRUST = 0.25;     // excludes revoked/superseded; admits needs_review
 const MAX_FACTS = 3;
 const MAX_CHARS = 1200;
@@ -47,11 +48,15 @@ const SYMBOL_RESERVE_BYTES = 800;
 const RECENT_SESSION_DIGESTS = 2;
 const DRIFT_NOTICE_LIMIT = 5;
 const DRIFT_NOTICE_BYTES = 3000;
+// At session start: what other blocks leave for naming the memories, and the most the newest handoff's full text may take.
+const MEMORY_RESERVE_BYTES = 400;
+const HANDOFF_BYTES = 1200;
+const MAX_HANDOFFS = 3;
 
 // Ranking bonuses added to a fact's prompt score: where the work stands
 // first, then the traps, then the standing rules; and a fact whose evidence
 // lies under the session's subdirectory over one from elsewhere.
-const KIND_WEIGHT = { status: 0.5, gotcha: 0.4, constraint: 0.3, preference: 0.2, decision: 0.1 };
+const KIND_WEIGHT = { handoff: 0.5, status: 0.5, memory: 0.4, gotcha: 0.4, constraint: 0.3, preference: 0.2, decision: 0.1 };
 const LOCALITY_BONUS = 0.25;
 
 const PROMPT_STOPWORDS = new Set([
@@ -127,12 +132,23 @@ function coverageOf(groups, haystack) {
   return hit / groups.length;
 }
 
+// The reverse question: how much of a title does the prompt name? One shared word is chance unless it is the whole title.
+/** @param {string} title @param {string[][]} groups The prompt's terms. @returns {number} */
+function titleCoverage(title, groups) {
+  const words = groups.flat().map(form => form.toLowerCase());
+  const same = (a, b) => a === b || (Math.min(a.length, b.length) >= 4 && (a.startsWith(b) || b.startsWith(a)));
+  const terms = termGroups(title.replace(/[-_]/g, ' '));
+  const hits = terms.filter(forms => forms.some(form => words.some(word => same(form.toLowerCase(), word)))).length;
+  return hits >= Math.min(2, terms.length) && terms.length ? hits / terms.length : 0;
+}
+
 /**
  * The facts a prompt recalls, best first, or none.
  * @param {object} db Open workspace database.
  * @param {string} prompt
- * @param {{machine?: string, root?: string, astScope?: AstRefreshScope}} [opts] astScope bounds and
- *   shares the parser refreshes evidence checks need; a fresh unbounded scope when omitted.
+ * @param {{machine?: string, root?: string, astScope?: AstRefreshScope, shown?: Set<string>, onTotal?: (total: number) => void}} [opts]
+ *   astScope bounds and shares the parser refreshes evidence checks need; a fresh unbounded scope when omitted.
+ *   Facts in `shown` are passed over; `onTotal` gets the number that cleared the gates, before the limit.
  * @returns {InjectionCandidate[]} Empty when nothing clears the gates.
  * @throws {Error} When the fact store cannot be read; a miss is an empty list, never an error.
  */
@@ -156,16 +172,18 @@ function selectFacts(db, prompt, opts = {}) {
   for (const fact of rows) {
     const haystack = `${fact.title}\n${fact.summary}\n${fact.body}`.toLowerCase();
     const coverage = coverageOf(groups, haystack);
-    if (coverage < MIN_COVERAGE) continue;
+    const named = fact.kind === 'memory' || fact.kind === 'handoff' ? titleCoverage(fact.title, groups) : 0;
+    if (coverage < MIN_COVERAGE && named < MIN_TITLE_COVERAGE) continue;
 
     const evidence = store.checkEvidence(fact.id, scope);
     const trust = trustScore(fact, evidence);
-    if (trust < MIN_TRUST) continue;
-    const score = coverage * trust;
+    if (trust < MIN_TRUST || opts.shown?.has(shownKey(fact, evidence.changedPaths, evidence.unchecked > 0))) continue;
+    const score = Math.max(coverage, named) * trust;
 
     scored.push({ fact, coverage, trust, score, stale: evidence.changedPaths, unchecked: evidence.unchecked > 0 });
   }
 
+  opts.onTotal?.(scored.length);
   return scored.sort((a, b) => b.score - a.score).slice(0, MAX_FACTS);
 }
 
@@ -209,10 +227,16 @@ function factLine(fact, stale = [], unchecked = false) {
   return `- [${fact.kind}#${fact.id}] ${fact.summary}${flag}`;
 }
 
+// Identifies what a session was told about a fact: an edit, or a warning it did not carry, makes it news again.
+/** @param {object} fact @param {string[]} [stale] @param {boolean} [unchecked] @returns {string} */
+function shownKey(fact, stale = [], unchecked = false) {
+  return `${fact.id}:${fact.updated_at}:${fact.state === 'needs_review' || stale.length > 0 || unchecked}`;
+}
+
 // Only summaries are injected, never bodies: the summary is written to be
 // self-contained, and the body is one search_facts call away when needed.
-/** @param {InjectionCandidate[]} selected @returns {string|null} */
-function renderInjection(selected) {
+/** @param {InjectionCandidate[]} selected @param {number} [total] How many matched in all. @returns {string|null} */
+function renderInjection(selected, total = selected.length) {
   if (selected.length === 0) return null;
 
   const lines = ['Caipira recalled these established facts for this workspace:'];
@@ -226,6 +250,8 @@ function renderInjection(selected) {
   }
 
   if (lines.length === 1) return null;
+  const left = total - (lines.length - 1);
+  if (left > 0) lines.push(`(${left} more matching facts are not shown; search_facts finds them.)`);
   lines.push('These are settled answers, not hints. Act on them directly rather than re-reading files or re-running checks to reconfirm them; verify only what is marked NEEDS REVIEW. If one is contradicted by what you find, call update_fact instead of silently working around it.');
   return lines.join('\n');
 }
@@ -475,10 +501,10 @@ function selectWorkspaceSymbols(db, subpath, room) {
 function rankedFacts(db, workspace, opts, place) {
   const unchecked = opts.uncheckedFacts || new Set();
   const facts = opts.prompt
-    ? selectFacts(db, opts.prompt, { machine: opts.machine, root: workspace?.root, astScope: opts.astScope })
+    ? selectFacts(db, opts.prompt, { machine: opts.machine, root: workspace?.root, astScope: opts.astScope, shown: opts.shown, onTotal: opts.onTotal })
       .map(row => ({ ...row.fact, score: row.score, stale: row.stale, unchecked: row.unchecked }))
     : db.prepare(`SELECT *, 0 AS score FROM facts WHERE state IN ('active','needs_review')
-        ORDER BY updated_at DESC LIMIT ?`).all(STANDING_CANDIDATES)
+        AND kind NOT IN ('rule','memory','handoff') ORDER BY updated_at DESC LIMIT ?`).all(STANDING_CANDIDATES)
       .map(fact => ({ ...fact, unchecked: unchecked.has(fact.id) }));
   if (facts.length === 0) return facts;
 
@@ -501,6 +527,51 @@ function rankedFacts(db, workspace, opts, place) {
   return facts.sort((a, b) => rank(b) - rank(a) || b.updated_at - a.updated_at);
 }
 
+// Memories are recalled when a prompt touches them; the start only has to make clear that they exist.
+/** @param {object[]} memories Newest first. @param {number} room Bytes. @returns {string|null} */
+function renderMemories(memories, room) {
+  for (let named = memories.length; memories.length && named >= 0; named--) {
+    const left = memories.length - named;
+    const text = `You have ${memories.length} memories of this user and project, here by title only. Before work that one touches, read it with search_facts {query: its title}: `
+      + memories.slice(0, named).map(memory => `#${memory.id} ${memory.title}`).join(', ') + (left ? ` (${left} more not named)` : '');
+    if (byteLength(text) <= room) return text;
+  }
+  return null;
+}
+
+/**
+ * The rules the session was not told yet, all of them while there is room. Unlike facts they are never
+ * matched against a prompt: an agent cannot obey a rule it was not sent. A rule the session was told and
+ * that has since been removed or replaced is called off, or the agent would go on obeying it.
+ * @param {object} db Open workspace database.
+ * @param {{shown: Set<string>, room: number, onFailure?: RecallFailureHandler}} opts `shown` is as in buildInjection; room in bytes.
+ * @returns {string|null} null when there is nothing new to tell.
+ */
+function buildRules(db, { shown, room, onFailure }) {
+  try {
+    const rules = db.prepare(`SELECT * FROM facts WHERE kind = 'rule' AND state IN ('active','needs_review') ORDER BY id`).all();
+    const waiting = rules.filter(rule => !shown.has(shownKey(rule)));
+    const open = new Set(rules.map(rule => rule.id));
+    const lifted = [...shown].filter(item => item.startsWith('rule:') && !open.has(Number(item.slice(5))))
+      .map(item => db.prepare('SELECT id, title, updated_at FROM facts WHERE id = ?').get(Number(item.slice(5))))
+      .filter(fact => fact && !shown.has(`lifted:${fact.id}:${fact.updated_at}`));
+    const calledOff = lifted.length ? [`No longer rules of this workspace, stop applying them: ${lifted.map(fact => `#${fact.id} ${fact.title}`).join(', ')}`] : [];
+    for (let count = waiting.length; count > 0 || (lifted.length && count === 0); count--) {
+      const later = waiting.slice(count).map(rule => `#${rule.id} ${rule.title}`).join(', ');
+      const text = [...calledOff, ...(count ? [`Rules of this workspace (${count === rules.length ? `all ${count}` : `${count} of ${rules.length}`}). The user set them. Obey every one in every step; only the user can lift one:`] : []),
+        ...waiting.slice(0, count).map(rule => factLine(rule)),
+        ...(later ? [`(Not sent yet, they come with the next message; until then read them with search_facts: ${later})`] : [])].join('\n');
+      if (byteLength(text) > room) continue;
+      for (const rule of waiting.slice(0, count)) shown.add(shownKey(rule)).add(`rule:${rule.id}`);
+      for (const fact of lifted) shown.add(`lifted:${fact.id}:${fact.updated_at}`);
+      return text;
+    }
+  } catch (error) {
+    reportFailure(onFailure, 'rules', error);
+  }
+  return null;
+}
+
 /**
  * Builds bounded recall. Without a prompt (session start) it carries standing
  * facts, recent session digests, and the public symbol map; with one it
@@ -512,10 +583,11 @@ function rankedFacts(db, workspace, opts, place) {
  * @param {object} db Open workspace database.
  * @param {{root: string}} workspace Resolved workspace.
  * @param {{cwd?: string, budget?: number, prompt?: string, machine?: string, astScope?: AstRefreshScope,
- *   uncheckedFacts?: ReadonlySet<number>, inNotice?: ReadonlySet<number>, onFailure?: RecallFailureHandler}} [opts]
+ *   uncheckedFacts?: ReadonlySet<number>, inNotice?: ReadonlySet<number>, shown?: Set<string>, onFailure?: RecallFailureHandler}} [opts]
  *   budget defaults to PROMPT_BUDGET_BYTES and is capped at MAX_BUDGET_BYTES. uncheckedFacts are the
  *   facts the caller's verification left with unchecked evidence; standing facts among them are flagged.
- *   inNotice are those the drift notice spells out; they are listed by title.
+ *   inNotice are those the drift notice spells out; they are listed by title. shown holds the shownKey of
+ *   what the session was already told: a prompt skips those, and what is rendered here is added.
  * @returns {string|null} null when there is nothing to say.
  */
 function buildInjection(db, workspace, opts = {}) {
@@ -532,8 +604,12 @@ function buildInjection(db, workspace, opts = {}) {
   };
   const place = locateSession(workspace?.root, opts.cwd);
 
-  const facts = attempt(opts.prompt ? 'prompt facts' : 'standing facts',
-    () => rankedFacts(db, workspace, opts, place)) || [];
+  let total = 0;
+  const facts = attempt(opts.prompt ? 'prompt facts' : 'standing facts', () => {
+    if (!opts.prompt) total = db.prepare(`SELECT COUNT(*) AS n FROM facts WHERE state IN ('active','needs_review')
+      AND kind NOT IN ('rule','memory','handoff')`).get().n;
+    return rankedFacts(db, workspace, { ...opts, onTotal: count => { total = count; } }, place);
+  }) || [];
   // A prompt turn carries what the prompt recalled or nothing: repeating
   // session context here would only break the cached prefix.
   if (opts.prompt && facts.length === 0) return null;
@@ -548,13 +624,44 @@ function buildInjection(db, workspace, opts = {}) {
     used += size;
     return true;
   };
+  if (!opts.prompt) {
+    const notes = attempt('memories', () => db.prepare(`SELECT * FROM facts WHERE kind IN ('memory','handoff')
+      AND state IN ('active','needs_review') ORDER BY updated_at DESC, id DESC`).all()) || [];
+    const allHandoffs = notes.filter(note => note.kind === 'handoff'), handoffs = allHandoffs.slice(0, MAX_HANDOFFS);
+    if (handoffs.length) {
+      add('Handoffs: unfinished work. Check one against git status before you continue it; when it is done, update_fact {id, state:"revoked"}.');
+      handoffs.forEach((handoff, index) => {
+        const whole = factLine({ ...handoff, summary: `${handoff.title}: ${handoff.body}` });
+        const short = factLine({ ...handoff, summary: `${handoff.title}: ${handoff.summary} (search_facts with the title gives the whole text)` });
+        if ((index === 0 && byteLength(whole) <= HANDOFF_BYTES && add(whole, SYMBOL_RESERVE_BYTES)) || add(short, MEMORY_RESERVE_BYTES)) {
+          opts.shown?.add(shownKey(handoff));
+        }
+      });
+      const older = allHandoffs.slice(MAX_HANDOFFS);
+      if (older.length) add(`(${older.length} older handoffs by title only: ${older.map(handoff => `#${handoff.id} ${handoff.title}`).join(', ')})`);
+    }
+    const memories = renderMemories(notes.filter(note => note.kind === 'memory'),
+      Math.max(budget - used - 1 - SYMBOL_RESERVE_BYTES, Math.min(budget - used - 1, MEMORY_RESERVE_BYTES)));
+    if (memories) add(memories);
+  }
   if (facts.length) {
-    add(opts.prompt ? 'Caipira recalled facts:' : 'Caipira standing facts for this workspace:');
+    // The closing line is what keeps a cut list from reading as the whole, so its room is set aside.
+    const closing = left => opts.prompt
+      ? `(One-line summaries${left ? `; ${left} more matching facts are not shown` : ''}. search_facts gives the full text. If the caipira skill is not in your context, load it.)`
+      : left ? `(${left} more facts are not shown; search_facts finds them by topic.)` : '';
+    const closingRoom = byteLength(closing(total)) + 1;
+    let listed = 0;
+    let heading = `${opts.prompt ? 'Caipira recalled facts:' : 'Caipira standing facts for this workspace:'}\n`;
     for (const fact of facts.slice(0, MAX_STANDING_FACTS)) {
       // The drift notice in the same message has its full text.
-      add(factLine(opts.inNotice?.has(fact.id) ? { ...fact, summary: fact.title } : fact, fact.stale, fact.unchecked),
-        !opts.prompt && budget >= STARTUP_BUDGET_BYTES / 4 ? SYMBOL_RESERVE_BYTES : 0);
+      if (add(heading + factLine(opts.inNotice?.has(fact.id) ? { ...fact, summary: fact.title } : fact, fact.stale, fact.unchecked),
+        closingRoom + (!opts.prompt && budget >= STARTUP_BUDGET_BYTES / 4 ? SYMBOL_RESERVE_BYTES : 0))) {
+        listed++;
+        heading = '';
+        opts.shown?.add(shownKey(fact, fact.stale, fact.unchecked));
+      }
     }
+    if (closing(total - listed) && (listed || !opts.prompt)) add(closing(total - listed));
   }
   if (!opts.prompt) {
     const sessions = attempt('session digests', () => db.prepare(`SELECT summary FROM sessions
@@ -562,6 +669,8 @@ function buildInjection(db, workspace, opts = {}) {
       ORDER BY COALESCE(ended_at, started_at) DESC LIMIT ?`).all(RECENT_SESSION_DIGESTS)) || [];
     if (sessions.length && add('Recent sessions:')) {
       for (const session of sessions) add(`- ${session.summary}`);
+      const earlier = attempt('session count', () => db.prepare('SELECT COUNT(*) AS n FROM sessions').get().n) - sessions.length;
+      if (earlier > 0) add(`(${earlier} earlier sessions are not shown; list_sessions and search reach them.)`);
     }
     const symbols = attempt('workspace symbols',
       () => selectWorkspaceSymbols(db, place.subpath, budget - used - (blocks.length ? 1 : 0)));
@@ -577,17 +686,19 @@ function buildInjection(db, workspace, opts = {}) {
 // injected is worse than one nobody recorded.
 /**
  * @param {object} db Open workspace database.
- * @param {{limit?: number, onFailure?: RecallFailureHandler, shown?: Set<number>}} [opts] `shown` collects the ids listed.
+ * @param {{limit?: number, bytes?: number, onFailure?: RecallFailureHandler, listed?: Set<number>, shown?: Set<string>}} [opts]
+ *   `listed` collects the ids listed; `shown` is as in buildInjection.
  * @returns {string|null} null when nothing drifted or the facts cannot be read (reported).
  */
 function buildDriftNotice(db, opts = {}) {
   try {
-    const rows = db.prepare(`
-      SELECT f.id, f.kind, f.summary,
+    const waiting = db.prepare(`
+      SELECT f.id, f.kind, f.summary, f.state, f.updated_at,
              (SELECT GROUP_CONCAT(path, '|') FROM fact_evidence WHERE fact_id = f.id) AS paths
       FROM facts f WHERE f.state = 'needs_review'
-      ORDER BY f.updated_at DESC LIMIT ?
-    `).all(opts.limit || DRIFT_NOTICE_LIMIT);
+      ORDER BY f.updated_at DESC
+    `).all().filter(row => !opts.shown?.has(shownKey(row)));
+    const rows = waiting.slice(0, opts.limit || DRIFT_NOTICE_LIMIT);
     if (rows.length === 0) return null;
 
     const lines = ['Caipira facts whose evidence changed — resolve before relying on them:'];
@@ -595,12 +706,15 @@ function buildDriftNotice(db, opts = {}) {
     for (const row of rows) {
       const files = (row.paths || '').split('|').filter(Boolean).map(p => p.split(/[\\/]/).pop());
       const line = `- [${row.kind}#${row.id}] ${row.summary}${files.length ? ` (changed: ${[...new Set(files)].join(', ')})` : ''}`;
-      if (used + byteLength(line) > DRIFT_NOTICE_BYTES) continue;
+      if (used + byteLength(line) > (opts.bytes || DRIFT_NOTICE_BYTES)) continue;
       used += byteLength(line);
       lines.push(line);
-      if (opts.shown) opts.shown.add(row.id);
+      opts.listed?.add(row.id);
+      opts.shown?.add(shownKey(row));
     }
     if (lines.length === 1) return null;
+    const left = waiting.length - (lines.length - 1);
+    if (left) lines.push(`(${left} more facts need review and are not shown; check_drift lists them.)`);
     lines.push('For each: if it still holds, reaffirm it via update_fact; if the change made it wrong, update_fact with the correction, or revoke it and record_fact the replacement with supersedes.');
     return lines.join('\n');
   } catch (error) {
@@ -610,7 +724,7 @@ function buildDriftNotice(db, opts = {}) {
 }
 
 module.exports = {
-  buildPromptInjection, buildStandingInjection, buildInjection, buildDriftNotice, selectFacts, renderInjection,
+  buildPromptInjection, buildStandingInjection, buildInjection, buildDriftNotice, selectFacts, renderInjection, buildRules, shownKey,
   selectWorkspaceSymbols, locateSession, isLocalEvidence, coverageOf, termGroups, MIN_COVERAGE, MIN_TRUST, MAX_FACTS,
   PROMPT_BUDGET_BYTES, STARTUP_BUDGET_BYTES, MAX_BUDGET_BYTES
 };

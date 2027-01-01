@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Archive, CircleCheck, GitBranchPlus, Pencil, Plus, RefreshCw } from 'lucide-react';
+import { Archive, ArchiveRestore, CircleCheck, GitBranchPlus, Pencil, Plus, RefreshCw } from 'lucide-react';
 import type { ExploreApi, FactAction } from '../../api/client';
 import { toApiError } from '../../api/client';
 import { FACT_CATEGORIES, isFactCategory } from '../../api/schemas';
@@ -34,13 +34,21 @@ export interface KnowledgeBoardProps {
   onFactsChanged: () => void;
 }
 
-type StateFilter = 'open' | 'needs_review' | 'superseded' | 'all';
+type StateFilter = 'open' | 'needs_review' | 'superseded' | 'revoked' | 'all';
 
 const STATE_FILTERS: readonly { value: StateFilter; label: string }[] = [
   { value: 'open', label: 'Standing' },
   { value: 'needs_review', label: 'Needs review' },
   { value: 'superseded', label: 'Superseded' },
+  { value: 'revoked', label: 'Archived' },
   { value: 'all', label: 'All' }
+];
+
+const KIND_VIEWS: readonly { value: FactCategory | 'all'; label: string; one: string; note?: string }[] = [
+  { value: 'all', label: 'Everything', one: 'fact' },
+  { value: 'rule', label: 'Rules', one: 'rule', note: 'Every agent gets every rule in full. Open sessions get your changes with their next message.' },
+  { value: 'memory', label: 'Memories', one: 'memory', note: 'Every agent sees the titles; a message that touches one brings its summary.' },
+  { value: 'handoff', label: 'Handoffs', one: 'handoff', note: 'Unfinished work the next session picks up. Archive one when it is done.' }
 ];
 
 function isStateFilter(value: string): value is StateFilter {
@@ -90,6 +98,10 @@ export function KnowledgeBoard({ api, workspaceId, revision, highlightFactId, an
     { revision }
   );
 
+  const view = KIND_VIEWS.find(item => item.value === category);
+  const one = view?.one ?? 'fact';
+  const offeredAnchor = view?.note ? null : anchor;
+
   const facts = state.status === 'ready' ? state.data.facts : [];
   const needle = text.trim().toLowerCase();
   const shown = needle
@@ -120,11 +132,11 @@ export function KnowledgeBoard({ api, workspaceId, revision, highlightFactId, an
   };
 
   const create = async (draft: FactDraft) => {
-    const anchored = anchorNew && anchor;
+    const anchored = anchorNew && offeredAnchor;
     await api.createFact(workspaceId, {
       kind: draft.kind, title: draft.title, body: draft.body, summary: draft.summary || undefined,
-      evidenceFiles: anchored ? anchor.evidenceFiles : undefined,
-      evidenceSymbols: anchored ? anchor.evidenceSymbols : undefined
+      evidenceFiles: anchored ? offeredAnchor.evidenceFiles : undefined,
+      evidenceSymbols: anchored ? offeredAnchor.evidenceSymbols : undefined
     });
     setCreating(false);
     reload();
@@ -148,10 +160,21 @@ export function KnowledgeBoard({ api, workspaceId, revision, highlightFactId, an
             <RefreshCw size={15} aria-hidden="true" />
           </button>
           <button type="button" className="button button--ghost button--small" onClick={() => setCreating(value => !value)} aria-expanded={creating}>
-            <Plus size={13} aria-hidden="true" /> New fact
+            <Plus size={13} aria-hidden="true" /> New {one}
           </button>
         </div>
       </header>
+
+      <div className="board__filters" role="group" aria-label="Show">
+        {KIND_VIEWS.map(item => (
+          <button key={item.value} type="button" aria-pressed={category === item.value}
+            className={`button button--small ${category === item.value ? 'button--primary' : 'button--ghost'}`}
+            onClick={() => setCategory(item.value)}>
+            {item.label}
+          </button>
+        ))}
+      </div>
+      {view?.note && <p className="small muted">{view.note}</p>}
 
       <div className="board__filters" role="search">
         <label className="visually-hidden" htmlFor={`${id}-text`}>Filter facts</label>
@@ -180,13 +203,13 @@ export function KnowledgeBoard({ api, workspaceId, revision, highlightFactId, an
 
       {creating && (
         <div className="board__create">
-          {anchor && (
+          {offeredAnchor && (
             <label className="checkbox">
               <input type="checkbox" checked={anchorNew} onChange={event => setAnchorNew(event.target.checked)} />
-              Anchor to {anchor.label}
+              Anchor to {offeredAnchor.label}
             </label>
           )}
-          <FactForm legend="Record a new fact" submitLabel="Record fact" onSubmit={create} onCancel={() => setCreating(false)} />
+          <FactForm key={category} legend={`Record a new ${one}`} submitLabel={`Record ${one}`} initial={{ kind: category === 'all' ? 'decision' : category }} onSubmit={create} onCancel={() => setCreating(false)} />
         </div>
       )}
 
@@ -198,7 +221,7 @@ export function KnowledgeBoard({ api, workspaceId, revision, highlightFactId, an
         </div>
       )}
       {state.status === 'ready' && shown.length === 0 && (
-        <p className="muted">{facts.length === 0 ? 'No facts recorded here yet.' : 'No facts match this filter.'}</p>
+        <p className="muted">{facts.length === 0 ? 'Nothing recorded here yet.' : 'Nothing matches this filter.'}</p>
       )}
 
       {shown.length > 0 && (
@@ -277,6 +300,7 @@ function FactCard({
           {fact.drifted && <span className="badge badge--drift">NEEDS REVIEW</span>}
           {unchecked && <span className="badge">Evidence not checked</span>}
           {fact.state === 'superseded' && <span className="badge">superseded</span>}
+          {fact.state === 'revoked' && <span className="badge">archived</span>}
           {fact.state === 'proposed' && <span className="badge">proposed</span>}
           <button type="button" className="fact-card__id" onClick={() => onJumpTo(`fact:${fact.id}`)} aria-label={`Show fact ${fact.id} in the graph`}>
             #{fact.id}
@@ -350,6 +374,11 @@ function FactCard({
           {open && !editing && !superseding && (
             <button type="button" className="button button--small button--ghost" disabled={busy} onClick={onStartSupersede}>
               <GitBranchPlus size={13} aria-hidden="true" /> Supersede<span className="visually-hidden"> {fact.title}</span>
+            </button>
+          )}
+          {fact.state === 'revoked' && fact.supersededBy === null && (
+            <button type="button" className="button button--small button--ghost" disabled={busy} onClick={onReaffirm}>
+              <ArchiveRestore size={13} aria-hidden="true" /> Restore<span className="visually-hidden"> {fact.title}</span>
             </button>
           )}
           {fact.state !== 'revoked' && (

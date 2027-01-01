@@ -242,6 +242,36 @@ describe('KnowledgeBoard', () => {
     }));
   });
 
+  it('shows the rules on one click and records a new one', async () => {
+    const api = fakeApi();
+    renderBoard(api, { anchor: { label: 'src/store.ts', evidenceFiles: ['src/store.ts'], evidenceSymbols: [] } });
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Rules' }));
+    await waitFor(() => expect(api.listFacts).toHaveBeenLastCalledWith(
+      { workspaceId: 1, refresh: false, category: 'rule', state: 'open' }, expect.any(AbortSignal)));
+    fireEvent.click(screen.getByRole('button', { name: /New rule/ }));
+    const form = screen.getByRole('form', { name: 'Record a new rule' });
+    fireEvent.change(within(form).getByLabelText('Title'), { target: { value: 'never-commit' } });
+    fireEvent.change(within(form).getByLabelText('Body'), { target: { value: 'I do it myself.' } });
+    fireEvent.click(within(form).getByRole('button', { name: 'Record rule' }));
+
+    await waitFor(() => expect(api.createFact).toHaveBeenCalledWith(1, {
+      kind: 'rule', title: 'never-commit', body: 'I do it myself.', summary: undefined, evidenceFiles: undefined, evidenceSymbols: undefined
+    }));
+  });
+
+  it('restores an archived fact', async () => {
+    const list = factListSchema.parse(RAW_FACTS);
+    const api = fakeApi({ listFacts: vi.fn(async () => ({ ...list, facts: list.facts.map(fact => ({ ...fact, state: 'revoked' as const })) })) });
+    renderBoard(api);
+
+    const fact = await card('Users live in memory');
+    expect(within(fact).queryByRole('button', { name: /^Edit/ })).toBeNull();
+    fireEvent.click(within(fact).getByRole('button', { name: /^Restore/ }));
+
+    await waitFor(() => expect(api.updateFact).toHaveBeenCalledWith(1, 42, { action: 'reaffirm' }));
+  });
+
   it('filters by text on the client and by category on the server', async () => {
     const api = fakeApi();
     renderBoard(api);

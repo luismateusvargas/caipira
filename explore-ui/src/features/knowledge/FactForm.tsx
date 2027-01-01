@@ -82,8 +82,8 @@ export function FactForm({ legend, submitLabel, initial, note, onSubmit, onCance
         {touched && titleError && <p id={`${id}-title-error`} className="field__error">{titleError}</p>}
       </div>
       <div className="field">
-        <label htmlFor={`${id}-summary`}>Summary <span className="field__hint">(one line, optional)</span></label>
-        <input id={`${id}-summary`} value={draft.summary} maxLength={500} onChange={event => update('summary', event.target.value)} />
+        <label htmlFor={`${id}-summary`}>Summary <span className="field__hint">{draft.kind === 'rule' ? '(the whole order, sent to every agent; the title if empty)' : '(one line, optional)'}</span></label>
+        <input id={`${id}-summary`} value={draft.summary} maxLength={draft.kind === 'rule' ? 300 : 500} onChange={event => update('summary', event.target.value)} />
       </div>
       <div className="field">
         <label htmlFor={`${id}-body`}>Body</label>

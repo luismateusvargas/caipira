@@ -317,7 +317,7 @@ console.log('\n12. a failing block costs only itself, and says so');
   const withoutFacts = buildInjection(factsFail, { root: dir }, { budget: 2400, onFailure });
   check('a failed fact query keeps digests and symbols at session start',
     withoutFacts === healthy.slice(healthy.indexOf('Recent sessions:')) && withoutFacts.includes('Workspace symbols:') &&
-    failures.length === 1 && failures[0] === 'standing facts: disk I/O error', `${withoutFacts} ${JSON.stringify(failures)}`);
+    failures.join() === 'standing facts: disk I/O error,memories: disk I/O error', `${withoutFacts} ${JSON.stringify(failures)}`);
   failures.length = 0;
   check('a failed fact query on a prompt turn is reported, not mistaken for a miss',
     buildInjection(factsFail, { root: dir }, { prompt: 'is the release candidate frozen?', budget: 2400, onFailure }) === null &&

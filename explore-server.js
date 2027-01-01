@@ -668,6 +668,8 @@ function capNodes(nodeList, edgeList, limit, focusId) {
 
 // ── facts ──
 
+const TITLED_KINDS = ['rule', 'memory', 'handoff'];
+
 // Evidence and anchors for many facts in two queries rather than two per fact.
 // A symbol's `current` compares its anchor with the indexed signature, which
 // is the source as it is now only when uncheckedSymbols is 0.
@@ -813,9 +815,9 @@ function inheritedEvidence(db, ws, factId) {
 }
 
 // FactStore rejects bad input with plain Errors carrying safe messages.
-function recordFact(store, input) {
+function checkedWrite(write) {
   try {
-    return store.record(input);
+    return write();
   } catch (error) {
     if (error && typeof error.code === 'string') throw error;
     throw invalid(error.message);
@@ -1005,7 +1007,9 @@ async function postFact(ctx, req, url) {
   }
   return withWorkspace(ws, (db, store) => {
     if (supersedes !== undefined) openFact(db, supersedes);
-    const id = recordFact(store, { ...factInput(db, ws, body), supersedes });
+    // As in MCP: a rule, memory or handoff replaces the open one of its title.
+    const writeNew = input => (supersedes === undefined && TITLED_KINDS.includes(input.kind) ? store.recordTitled(input) : store.record(input));
+    const id = checkedWrite(() => writeNew({ ...factInput(db, ws, body), supersedes }));
     return { status: 201, body: { fact: factById(db, ws, id, anchorsRead(ctx, ws, id)), driftCount: driftCount(db) } };
   });
 }
@@ -1034,7 +1038,10 @@ async function patchFact(ctx, req, url, [rawId]) {
       store.update(id, { state: 'revoked' });
       return { fact: factById(db, ws, id, verifiedOutcomes(ctx, ws)), driftCount: driftCount(db) };
     }
-    openFact(db, id);
+    // Reaffirming an archived fact brings it back, unless a newer one has taken its place.
+    const archived = action === 'reaffirm' && db.prepare(`SELECT 1 FROM facts WHERE id = ? AND state = 'revoked'
+      AND NOT EXISTS (SELECT 1 FROM facts newer WHERE newer.supersedes = facts.id)`).get(id);
+    if (!archived) openFact(db, id);
     if (action === 'reaffirm') {
       const anchors = db.prepare('SELECT path, qualified_name FROM fact_symbol_evidence WHERE fact_id = ?').all(id);
       refreshFiles(ws, anchors.map(row => row.path));
@@ -1050,7 +1057,7 @@ async function patchFact(ctx, req, url, [rawId]) {
     if (action === 'supersede') {
       const input = factInput(db, ws, body);
       if (body.evidenceFiles === undefined && body.evidenceSymbols === undefined) Object.assign(input, inheritedEvidence(db, ws, id));
-      const replacement = recordFact(store, { ...input, supersedes: id });
+      const replacement = checkedWrite(() => store.record({ ...input, supersedes: id }));
       const outcomes = anchorsRead(ctx, ws, replacement);
       return { status: 201, body: {
         fact: factById(db, ws, replacement, outcomes), superseded: factById(db, ws, id, outcomes), driftCount: driftCount(db)
@@ -1066,7 +1073,7 @@ async function patchFact(ctx, req, url, [rawId]) {
       if (!VALID_KINDS.includes(body.kind)) throw invalid(`kind must be one of: ${VALID_KINDS.join(', ')}`);
       changes.kind = body.kind;
     }
-    store.update(id, changes);
+    checkedWrite(() => store.update(id, changes));
     return { fact: factById(db, ws, id, verifiedOutcomes(ctx, ws)), driftCount: driftCount(db) };
   });
 }

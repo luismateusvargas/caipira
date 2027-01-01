@@ -16,11 +16,14 @@ const crypto = require('crypto');
 const { buildAndMatch: buildMatch, termForms } = require('./compress');
 const { canonicalKey } = require('./workspace');
 
-const VALID_KINDS = ['decision', 'constraint', 'preference', 'status', 'gotcha'];
+const VALID_KINDS = ['decision', 'constraint', 'preference', 'status', 'gotcha', 'rule', 'memory', 'handoff'];
 const VALID_STATES = ['active', 'needs_review', 'superseded', 'revoked', 'proposed'];
 
+// Every rule is sent whole to every session, so its one line has to stay short whoever writes it.
+const MAX_RULE_CHARS = 300;
+
 // Facts that are worth re-checking on a clock, not just on file changes.
-const DEFAULT_TTL_DAYS = { status: 14, decision: null, constraint: null, preference: null, gotcha: null };
+const DEFAULT_TTL_DAYS = { status: 14, decision: null, constraint: null, preference: null, gotcha: null, rule: null, memory: null, handoff: 14 };
 
 // How much a query term counts in each facts_fts column when facts are ranked
 // with bm25: a title match says the most about what a fact is about, a body
@@ -184,6 +187,13 @@ class AstRefreshScope {
 
 // ── store ──
 
+/** @param {string} kind @param {unknown} summary @throws {Error} When a rule is too long to be sent whole. */
+function checkRuleLength(kind, summary) {
+  if (kind === 'rule' && typeof summary === 'string' && summary.length > MAX_RULE_CHARS) {
+    throw new Error(`the summary of a rule is sent to every session: at most ${MAX_RULE_CHARS} characters, the rest goes in body`);
+  }
+}
+
 /** @param {object[]} evidence_ranges @param {object[]} evidenceSymbols @throws {Error} When either is malformed. */
 function checkAnchors(evidence_ranges, evidenceSymbols) {
   if (!Array.isArray(evidenceSymbols) || evidenceSymbols.some(s => !s ||
@@ -227,6 +237,7 @@ class FactStore {
   record({ kind, title, body, summary, scope, evidence, evidence_ranges = [], evidenceSymbols = [], confidence, ttl_days, session_id, supersedes, state, improves }) {
     if (!VALID_KINDS.includes(kind)) throw new Error(`kind must be one of: ${VALID_KINDS.join(', ')}`);
     if (!nonEmptyText(title) || !nonEmptyText(body)) throw new Error('title and body are required');
+    checkRuleLength(kind, summary);
     if (state !== undefined && !VALID_STATES.includes(state)) throw new Error(`invalid state: ${state}`);
     if (improves !== undefined && !nonEmptyText(improves)) throw new Error('improves must be non-empty text');
     if (confidence !== undefined && !validConfidence(confidence)) throw new Error('confidence must be a number from 0 to 1');
@@ -271,6 +282,16 @@ class FactStore {
     });
 
     return insert();
+  }
+
+  // Rules, memories and handoffs are known by title: writing one again replaces the open one, which stays as
+  // history. A rule also takes the place of a memory, never the reverse: a rule must not stop being sent.
+  /** @param {FactInput} input @returns {number} New fact ID. */
+  recordTitled(input) {
+    const open = this.db.prepare(`SELECT id FROM facts WHERE kind IN (?, ?) AND title = ? COLLATE NOCASE
+      AND state IN ('active','needs_review') ORDER BY kind = ? DESC, id DESC LIMIT 1`)
+      .get(input.kind, input.kind === 'rule' ? 'memory' : input.kind, input.title, input.kind);
+    return this.record({ ...input, supersedes: open?.id });
   }
 
   /** @param {number} factId @param {object[]} evidence_ranges @param {object[]} evidenceSymbols Both checked. */
@@ -319,6 +340,7 @@ class FactStore {
     if (changes.kind !== undefined && !VALID_KINDS.includes(changes.kind)) {
       throw new Error(`kind must be one of: ${VALID_KINDS.join(', ')}`);
     }
+    if (changes.kind !== undefined || changes.summary !== undefined) checkRuleLength(changes.kind ?? fact.kind, changes.summary ?? fact.summary);
     for (const key of ['title', 'body']) {
       if (changes[key] !== undefined && !nonEmptyText(changes[key])) throw new Error(`${key} must be non-empty text`);
     }
@@ -742,5 +764,5 @@ function searchWorkspaces(query, opts = {}) {
 
 module.exports = {
   FactStore, AstRefreshScope, fingerprint, hashFile, trustScore, buildMatch, termForms,
-  searchWorkspaces, RRF_K, VALID_KINDS, VALID_STATES, EVIDENCE_REFRESH_TIMEOUT_MS, FACT_RANK_SQL, FACT_RANK_PARAMS
+  searchWorkspaces, RRF_K, VALID_KINDS, MAX_RULE_CHARS, VALID_STATES, EVIDENCE_REFRESH_TIMEOUT_MS, FACT_RANK_SQL, FACT_RANK_PARAMS
 };

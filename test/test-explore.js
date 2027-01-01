@@ -345,6 +345,19 @@ async function main() {
     r = await get('/api/facts');
     check('archived facts leave the standing list', r.status === 200 && !r.json.facts.some(f => f.id === successor.id)
       && r.json.facts.some(f => f.id === anchored.id), r.json && r.json.facts.map(f => f.id));
+    r = await get('/api/facts?state=revoked');
+    check('archived facts can be listed', r.json.facts.some(f => f.id === successor.id), r.text);
+    r = await send('PATCH', `/api/facts/${successor.id}`, { action: 'reaffirm' });
+    check('and restored', r.status === 200 && r.json.fact.state === 'active', r.text);
+    await send('PATCH', `/api/facts/${successor.id}`, { action: 'archive' });
+    const rule = { kind: 'rule', title: 'never-commit', summary: 'Never commit.', body: 'Asked.' };
+    const oldRule = (await send('POST', '/api/facts', rule)).json.fact.id;
+    r = await send('POST', '/api/facts', rule);
+    check('a new rule replaces the one of its title', r.status === 201 && r.json.fact.supersedes === oldRule, r.text);
+    await send('PATCH', `/api/facts/${oldRule}`, { action: 'archive' });
+    check('a replaced rule cannot be restored beside its successor', (await send('PATCH', `/api/facts/${oldRule}`, { action: 'reaffirm' })).status === 409);
+    r = await send('PATCH', `/api/facts/${r.json.fact.id}`, { action: 'update', summary: 'x'.repeat(301) });
+    check('a rule too long to be sent whole is refused', r.status === 400 && r.text.includes('300'), r.text);
     r = await get('/api/facts?state=all&category=gotcha');
     check('state and category filters', r.status === 200 && r.json.facts.every(f => f.kind === 'gotcha' && f.state !== 'revoked')
       && r.json.facts.some(f => f.state === 'superseded'), r.json && r.json.facts.map(f => [f.id, f.state]));

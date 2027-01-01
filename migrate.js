@@ -359,6 +359,18 @@ const WORKSPACE_MIGRATIONS = [
       db.exec('ALTER TABLE facts ADD COLUMN improves TEXT');
       db.exec('ALTER TABLE facts ADD COLUMN improved_at INTEGER');
     }
+  },
+  // What each session was already told, so separate hook runs do not repeat it.
+  {
+    version: 8,
+    up(db) {
+      db.exec(`CREATE TABLE IF NOT EXISTS session_shown (
+        session_id TEXT NOT NULL,
+        item TEXT NOT NULL,
+        shown_at INTEGER NOT NULL,
+        PRIMARY KEY (session_id, item)
+      )`);
+    }
   }
 ];
 
